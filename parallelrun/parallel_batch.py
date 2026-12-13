@@ -10,7 +10,6 @@
 #   Step 4: Log each row's result and show a summary in the message bar.
 from processing.gui.BatchAlgorithmDialog import BatchAlgorithmDialog
 from qgis.core import (
-    Qgis,
     QgsApplication,
     QgsMessageLog,
     QgsProcessing,
@@ -21,7 +20,7 @@ from qgis.core import (
 from qgis.PyQt.QtWidgets import QHBoxLayout, QLabel, QSpinBox
 from qgis.utils import iface
 
-from . import config, workers
+from . import compat, config, workers
 
 # the original methods, kept so uninstall() can put them back
 _original = {}
@@ -30,8 +29,8 @@ _original = {}
 _tasks = []
 
 
-def _patched_init(self, alg, parent=None):
-    _original['__init__'](self, alg, parent)
+def _patched_init(self, *args, **kwargs):
+    _original['__init__'](self, *args, **kwargs)
     spin = QSpinBox()
     spin.setRange(1, config.MAX_CORES)
     saved = QgsSettings().value(config.SETTING_CORES, 1, int)
@@ -41,7 +40,7 @@ def _patched_init(self, alg, parent=None):
 
     # add the field as a new row under "Load layers on completion"
     row = QHBoxLayout()
-    row.addWidget(QLabel('Cores (ParallelRun)'))
+    row.addWidget(QLabel('Cores (Parallel Anything)'))
     row.addWidget(spin)
     row.addStretch()
     self.mainWidget().layout().addLayout(row, 3, 0, 1, 6)
@@ -61,15 +60,15 @@ def report(alg_id, results):
     for row in range(len(results)):
         if results[row] is None:
             QgsMessageLog.logMessage(alg_id + ' row ' + str(row + 1) + ': cancelled', config.TAG,
-                                     Qgis.MessageLevel.Warning)
+                                     compat.level('Warning'))
             failed = failed + 1
             continue
         ok, answer, seconds = results[row]
         if ok:
-            level = Qgis.MessageLevel.Info
+            level = compat.level('Info')
             state = 'done'
         else:
-            level = Qgis.MessageLevel.Critical
+            level = compat.level('Critical')
             state = 'failed'
             failed = failed + 1
         QgsMessageLog.logMessage(alg_id + ' row ' + str(row + 1) + ': ' + state + ' in '
@@ -81,8 +80,8 @@ def _patched_run(self):
     cores = self.parallelrun_cores.value()
     QgsSettings().setValue(config.SETTING_CORES, cores)
 
-    # Step 1: normal run
-    if cores < 2:
+    # Step 1: normal run (also when this QGIS's batch table can't give us the rows)
+    if cores < 2 or not hasattr(self.mainWidget(), 'parametersForRow'):
         return _original['runAlgorithm'](self)
 
     # Step 2: one job per valid row (Time O(rows x parameters))
@@ -115,17 +114,17 @@ def _patched_run(self):
     def finished(exception, results=None):
         _tasks.remove(task)
         if exception is not None:
-            QgsMessageLog.logMessage(str(exception), config.TAG, Qgis.MessageLevel.Critical)
+            QgsMessageLog.logMessage(str(exception), config.TAG, compat.level('Critical'))
             failed = count
         else:
             failed = report(alg_id, results)
         if iface is not None:
             if failed == 0:
-                level = Qgis.MessageLevel.Success
+                level = compat.level('Success')
             else:
-                level = Qgis.MessageLevel.Warning
+                level = compat.level('Warning')
             iface.messageBar().pushMessage(config.TAG, alg_id + ': ' + str(count - failed) + ' of ' + str(count)
-                                           + ' jobs finished. Details in the ParallelRun log.', level)
+                                           + ' jobs finished. Details in the Parallel Anything log.', level)
 
     task = QgsTask.fromFunction(alg.displayName() + ': ' + str(count) + ' jobs on ' + str(cores) + ' cores',
                                 background, on_finished=finished)

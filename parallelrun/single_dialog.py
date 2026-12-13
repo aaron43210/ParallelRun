@@ -25,12 +25,11 @@ from qgis.core import (
     QgsProperty,
     QgsSettings,
     QgsTask,
-    Qgis,
 )
 from qgis.PyQt import sip
 from qgis.PyQt.QtWidgets import QLabel, QLayout, QMessageBox, QSpinBox
 
-from . import config, rules, split_run
+from . import compat, config, rules, split_run
 
 # the original methods, kept so uninstall() can put them back
 _original = {}
@@ -39,17 +38,17 @@ _original = {}
 _tasks = []
 
 
-def _patched_init(self, alg, in_place=False, parent=None):
-    _original['__init__'](self, alg, in_place, parent)
+def _patched_init(self, *args, **kwargs):
+    _original['__init__'](self, *args, **kwargs)
     # in-place mode edits the layer in memory: nothing to split
-    if in_place or not rules.can_use_cores(self.algorithm()):
+    if getattr(self, 'in_place', False) or not rules.can_use_cores(self.algorithm()):
         return
 
     spin = QSpinBox()
     spin.setRange(1, config.MAX_CORES)
     saved = QgsSettings().value(config.SETTING_CORES, config.DEFAULT_CORES, int)
     spin.setValue(min(saved, config.MAX_CORES))
-    spin.setToolTip('Number of CPU cores. 1 runs the normal QGIS way. ParallelRun runs normally '
+    spin.setToolTip('Number of CPU cores. 1 runs the normal QGIS way. it runs normally '
                     'when the layer is too small to gain.')
     label = QLabel('Cores')
     label.setBuddy(spin)
@@ -155,19 +154,19 @@ def _patched_run(self):
     _give_temporary_outputs_a_file(alg, parameters)
     plan, reason = split_run.make_plan(alg, parameters, context, cores)
     if plan is None:
-        QgsMessageLog.logMessage(alg.id() + ': ran normally because ' + reason, config.TAG, Qgis.MessageLevel.Info)
+        QgsMessageLog.logMessage(alg.id() + ': ran normally because ' + reason, config.TAG, compat.level('Info'))
         return _original['runAlgorithm'](self)
 
     # Step 4: run in the background; the dialog shows progress and log as in a normal run
     self.algorithmAboutToRun.emit(context)
     load = _layers_to_load(alg, parameters)
     self.blockControlsWhileRunning()
-    self.setExecutedAnyResult(True)
+    compat.call_if_present(self, 'setExecutedAnyResult', True)
     self.clearProgress()
-    feedback.pushVersionInfo(alg.provider())
+    compat.call_if_present(feedback, 'pushVersionInfo', alg.provider())
     self.setInfo('<b>' + alg.displayName() + ' on ' + str(cores) + ' cores: ' + plan.reason + '</b>',
                  escapeHtml=False)
-    feedback.pushCommandInfo(json.dumps(plan.jobs[0]))
+    compat.call_if_present(feedback, 'pushCommandInfo', json.dumps(plan.jobs[0]))
     self.showLog()
     self.cancelButton().setEnabled(True)
     spin.setEnabled(False)
@@ -190,7 +189,7 @@ def _patched_run(self):
                 layer_name, project = load[name]
                 details = QgsProcessingContext.LayerDetails(layer_name, project, name)
                 context.addLayerToLoadOnCompletion(results[name], details)
-        feedback.pushFormattedResults(alg, context, results)
+        compat.call_if_present(feedback, 'pushFormattedResults', alg, context, results)
         self.iterateParam = None  # finish() reads it; the original run sets it
         self.finish(exception is None, results, context, feedback)
         self.feedback = None

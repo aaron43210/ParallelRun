@@ -32,4 +32,16 @@ action.dialog.close()
 plugin.unload()
 assert action not in ProviderContextMenuActions.actions
 assert BatchAlgorithmDialog.runAlgorithm is original_run
+
+# old QGIS (no asMap): the plugin loads, says so, and patches nothing
+from processing.gui.AlgorithmDialog import AlgorithmDialog
+from parallelrun import compat
+compat.HAS_WORKERS = False
+old_iface = MagicMock()
+old_plugin = parallelrun.classFactory(old_iface)
+old_plugin.initGui()
+old_iface.messageBar().pushMessage.assert_called_once()
+assert BatchAlgorithmDialog.runAlgorithm is original_run
+assert not hasattr(AlgorithmDialog.__init__, '__module__') or 'parallelrun' not in AlgorithmDialog.__init__.__module__
+old_plugin.unload()
 print("smoke test passed")

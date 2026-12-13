@@ -1,8 +1,8 @@
-# ParallelRun
+# Parallel Anything
 
 A QGIS plugin that runs Processing tools faster on the number of CPU cores you choose. After you install it, a **Cores** field shows up in the dialog of every tool that can use it, and in every batch dialog. Pure Python, nothing else to download.
 
-**Status:** experimental, tested on macOS with QGIS 3.44.
+**Status:** experimental. Works on QGIS 3.24 to 4.x (tested on 3.44, macOS). On QGIS 3.0 to 3.23 it loads but adds nothing, because those versions cannot run a tool in a separate process.
 
 | Folder | Contents |
 |---|---|
@@ -16,7 +16,7 @@ A QGIS plugin that runs Processing tools faster on the number of CPU cores you c
 ln -s "$PWD/parallelrun" "$HOME/Library/Application Support/QGIS/QGIS3/profiles/default/python/plugins/parallelrun"
 ```
 
-Then enable **ParallelRun** in Plugins > Manage and Install Plugins, with experimental plugins shown.
+Then enable **Parallel Anything** in Plugins > Manage and Install Plugins, with experimental plugins shown.
 
 ## How it works
 

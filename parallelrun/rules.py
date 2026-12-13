@@ -9,10 +9,9 @@ from qgis.core import (
     QgsProcessingParameterFeatureSink,
     QgsProcessingParameterFeatureSource,
     QgsProcessingParameterVectorLayer,
-    QgsProperty,
 )
 
-from . import config
+from . import compat, config
 
 # tools that are not "feature based" in QGIS's code, but still handle each feature on its own
 PER_FEATURE = {
@@ -70,7 +69,7 @@ def _expressions_in(alg, parameters):
     texts = []
     for name, value in parameters.items():
         param = alg.parameterDefinition(name)
-        if isinstance(value, QgsProperty) and value.propertyType() == QgsProperty.ExpressionBasedProperty:
+        if compat.is_expression_property(value):
             texts.append(value.expressionString())
         elif isinstance(param, QgsProcessingParameterExpression) and isinstance(value, str):
             texts.append(value)

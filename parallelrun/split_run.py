@@ -19,12 +19,11 @@ from qgis.core import (
     QgsProcessingFeatureSourceDefinition,
     QgsProcessingOutputLayerDefinition,
     QgsProcessingUtils,
-    QgsProviderRegistry,
     QgsVectorFileWriter,
     QgsVectorLayer,
 )
 
-from . import config, rules, workers
+from . import compat, config, rules, workers
 
 
 class SplitPlan:
@@ -48,7 +47,8 @@ def input_layer(alg, parameters, context):
         # a worker would ignore these and read every feature
         if value.selectedFeaturesOnly:
             return None, 'only the selected features are used'
-        if value.featureLimit != -1 or value.filterExpression:
+        # both fields are newer than 3.0, so read them carefully
+        if getattr(value, 'featureLimit', -1) != -1 or getattr(value, 'filterExpression', ''):
             return None, 'the input has a feature limit or filter'
         value = value.source.staticValue()
 
@@ -60,7 +60,7 @@ def input_layer(alg, parameters, context):
     if layer.subsetString():
         return None, 'the input already has a filter'
 
-    path = QgsProviderRegistry.instance().decodeUri('ogr', layer.source()).get('path', '')
+    path = compat.source_path(layer)
     # shortcut: only GeoPackage inputs were tested; add Shapefile and others after testing them
     if not path.lower().endswith('.gpkg'):
         return None, 'only GeoPackage inputs can be split for now'

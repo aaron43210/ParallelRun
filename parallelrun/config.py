@@ -1,11 +1,11 @@
-# ParallelRun settings (constants used by every module)
+# Parallel Anything settings (constants used by every module)
 import os
 
 # saved core count in the QGIS settings
 SETTING_CORES = 'parallelrun/cores'
 
 # name used in the message bar and the log panel
-TAG = 'ParallelRun'
+TAG = 'Parallel Anything'
 
 # highest core count offered, and the default (gains stop growing above 8 in our tests)
 MAX_CORES = os.cpu_count() or 1
