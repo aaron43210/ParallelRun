@@ -1,0 +1,159 @@
+# Cores field in every batch dialog: run the batch rows N at a time, each in its own qgis_process
+#
+# QGIS builds BatchAlgorithmDialog by name in ProcessingPlugin.py and AlgorithmDialog.py,
+# so a subclass would never be used. We patch two methods on the class and restore them on unload.
+#
+# algorithm, when Run is pressed
+#   Step 1: Cores is 1: run the normal QGIS way.
+#   Step 2: Turn each valid row into an asMap() job; refuse temporary outputs.
+#   Step 3: Run the jobs in a background task, N at a time (workers.run_jobs).
+#   Step 4: Log each row's result and show a summary in the message bar.
+from processing.gui.BatchAlgorithmDialog import BatchAlgorithmDialog
+from qgis.core import (
+    Qgis,
+    QgsApplication,
+    QgsMessageLog,
+    QgsProcessing,
+    QgsProcessingOutputLayerDefinition,
+    QgsSettings,
+    QgsTask,
+)
+from qgis.PyQt.QtWidgets import QHBoxLayout, QLabel, QSpinBox
+from qgis.utils import iface
+
+from . import config, workers
+
+# the original methods, kept so uninstall() can put them back
+_original = {}
+
+# qgsTask.fromFunction tasks are deleted unless Python keeps a reference
+_tasks = []
+
+
+def _patched_init(self, alg, parent=None):
+    _original['__init__'](self, alg, parent)
+    spin = QSpinBox()
+    spin.setRange(1, config.MAX_CORES)
+    saved = QgsSettings().value(config.SETTING_CORES, 1, int)
+    spin.setValue(min(saved, config.MAX_CORES))
+    spin.setToolTip('1 runs the batch the normal QGIS way. 2 or more runs that many rows at once, '
+                    'each in its own qgis_process.')
+
+    # add the field as a new row under "Load layers on completion"
+    row = QHBoxLayout()
+    row.addWidget(QLabel('Cores (ParallelRun)'))
+    row.addWidget(spin)
+    row.addStretch()
+    self.mainWidget().layout().addLayout(row, 3, 0, 1, 6)
+    self.parallelrun_cores = spin
+
+
+def _is_temporary(value):
+    # true when an output goes to a temporary file, which a worker deletes when it ends
+    if isinstance(value, QgsProcessingOutputLayerDefinition):
+        value = value.sink.staticValue()
+    return value == QgsProcessing.TEMPORARY_OUTPUT
+
+
+def report(alg_id, results):
+    """Write one log line per row and count the failed rows."""
+    failed = 0
+    for row in range(len(results)):
+        if results[row] is None:
+            QgsMessageLog.logMessage(alg_id + ' row ' + str(row + 1) + ': cancelled', config.TAG,
+                                     Qgis.MessageLevel.Warning)
+            failed = failed + 1
+            continue
+        ok, answer, seconds = results[row]
+        if ok:
+            level = Qgis.MessageLevel.Info
+            state = 'done'
+        else:
+            level = Qgis.MessageLevel.Critical
+            state = 'failed'
+            failed = failed + 1
+        QgsMessageLog.logMessage(alg_id + ' row ' + str(row + 1) + ': ' + state + ' in '
+                                 + format(seconds, '.1f') + ' s\n' + str(answer), config.TAG, level)
+    return failed
+
+
+def _patched_run(self):
+    cores = self.parallelrun_cores.value()
+    QgsSettings().setValue(config.SETTING_CORES, cores)
+
+    # Step 1: normal run
+    if cores < 2:
+        return _original['runAlgorithm'](self)
+
+    # Step 2: one job per valid row (Time O(rows x parameters))
+    alg = self.algorithm()
+    panel = self.mainWidget()
+    context = self.processingContext()
+    jobs = []
+    for row in range(panel.batchRowCount()):
+        parameters, ok = panel.parametersForRow(row=row, context=context, destinationProject=None,
+                                                warnOnInvalid=True)
+        if not ok:
+            continue
+        for value in parameters.values():
+            if _is_temporary(value):
+                self.messageBar().pushWarning(config.TAG, 'Row ' + str(row + 2) + ': choose an output file. '
+                                              'Temporary outputs cannot be used with 2 or more cores.')
+                return
+        jobs.append(alg.asMap(parameters, context))
+    if not jobs:
+        return
+
+    # Step 3: run in the background
+    alg_id = alg.id()
+    count = len(jobs)
+
+    def background(task):
+        return workers.run_jobs(alg_id, jobs, cores, task.isCanceled, task.setProgress)
+
+    # Step 4: back on the QGIS window thread
+    def finished(exception, results=None):
+        _tasks.remove(task)
+        if exception is not None:
+            QgsMessageLog.logMessage(str(exception), config.TAG, Qgis.MessageLevel.Critical)
+            failed = count
+        else:
+            failed = report(alg_id, results)
+        if iface is not None:
+            if failed == 0:
+                level = Qgis.MessageLevel.Success
+            else:
+                level = Qgis.MessageLevel.Warning
+            iface.messageBar().pushMessage(config.TAG, alg_id + ': ' + str(count - failed) + ' of ' + str(count)
+                                           + ' jobs finished. Details in the ParallelRun log.', level)
+
+    task = QgsTask.fromFunction(alg.displayName() + ': ' + str(count) + ' jobs on ' + str(cores) + ' cores',
+                                background, on_finished=finished)
+    _tasks.append(task)
+    QgsApplication.taskManager().addTask(task)
+    self.messageBar().pushInfo(config.TAG, str(count) + ' jobs started on ' + str(cores)
+                               + ' cores. QGIS stays usable; progress is in the task bar.')
+
+
+def install():
+    """Add the Cores field to every new batch dialog."""
+    _original['__init__'] = BatchAlgorithmDialog.__init__
+    _original['runAlgorithm'] = BatchAlgorithmDialog.runAlgorithm
+    BatchAlgorithmDialog.__init__ = _patched_init
+    BatchAlgorithmDialog.runAlgorithm = _patched_run
+
+
+def uninstall():
+    """Put QGIS's own methods back, unless another plugin replaced ours since."""
+    restored = True
+    if BatchAlgorithmDialog.__init__ is _patched_init:
+        BatchAlgorithmDialog.__init__ = _original['__init__']
+    else:
+        restored = False
+    if BatchAlgorithmDialog.runAlgorithm is _patched_run:
+        BatchAlgorithmDialog.runAlgorithm = _original['runAlgorithm']
+    else:
+        restored = False
+    # another plugin's wrapper may still call ours, and ours needs the originals
+    if restored:
+        _original.clear()

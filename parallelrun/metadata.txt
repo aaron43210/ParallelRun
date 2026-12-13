@@ -1,0 +1,17 @@
+[general]
+name=ParallelRun
+qgisMinimumVersion=3.44
+qgisMaximumVersion=4.99
+description=Run compatible Processing algorithms in parallel on the number of CPU cores you choose.
+about=Adds a Cores field to the dialogs of Processing tools that can use it. Vector tools are split into parts that run at the same time; GDAL warp tools use their own threads; batch rows run several at once. Pure Python.
+version=0.0.1
+author=Aaron R
+email=
+repository=https://github.com/aaron43210/ParallelRun
+tracker=https://github.com/aaron43210/ParallelRun/issues
+homepage=https://github.com/aaron43210/ParallelRun
+tags=processing,parallel,batch,cores,performance
+category=Plugins
+hasProcessingProvider=no
+experimental=True
+deprecated=False
