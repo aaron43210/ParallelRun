@@ -8,11 +8,11 @@
 #   Step 5: Look for invalid geometries, then run each part in its own qgis_process, at most
 #           N at once (workers.run_jobs). Any trouble here: the caller runs the tool normally.
 #   Step 6: Merge the parts with one GDAL write from a VRT union, then delete the parts.
+import html
 import os
 import shutil
 import tempfile
 import time
-from xml.sax.saxutils import escape, quoteattr
 
 from osgeo import gdal
 from qgis.core import (
@@ -569,11 +569,11 @@ def merge_parts(part_paths, out_path):
         layer_name = dataset.GetLayer(0).GetName()
         dataset = None  # closes the file
         layer_xml = (layer_xml + '<OGRVRTLayer name="p' + str(i) + '"><SrcDataSource>'
-                     + escape(part_paths[i]) + '</SrcDataSource><SrcLayer>' + escape(layer_name)
+                     + html.escape(part_paths[i]) + '</SrcDataSource><SrcLayer>' + html.escape(layer_name)
                      + '</SrcLayer></OGRVRTLayer>')
 
     out_name = os.path.splitext(os.path.basename(out_path))[0]
-    vrt_text = ('<OGRVRTDataSource><OGRVRTUnionLayer name=' + quoteattr(out_name) + '>'
+    vrt_text = ('<OGRVRTDataSource><OGRVRTUnionLayer name="' + html.escape(out_name) + '">'
                 + layer_xml + '</OGRVRTUnionLayer></OGRVRTDataSource>')
     vrt_path = os.path.join(os.path.dirname(part_paths[0]), out_name + '_merge.vrt')
     # 'with' closes the file automatically

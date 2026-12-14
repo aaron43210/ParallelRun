@@ -27,7 +27,7 @@ def is_expression_property(value):
     property_type = getattr(Qgis, 'PropertyType', None)
     if property_type is not None and hasattr(property_type, 'Expression'):
         return value.propertyType() == property_type.Expression
-    return value.propertyType() == QgsProperty.ExpressionBasedProperty
+    return value.propertyType() == QgsProperty.Type.ExpressionBasedProperty
 
 
 def source_parts(layer):
@@ -56,7 +56,7 @@ def no_geometry_flag():
     flag_enum = getattr(Qgis, 'FeatureRequestFlag', None)
     if flag_enum is not None and hasattr(flag_enum, 'NoGeometry'):
         return flag_enum.NoGeometry
-    return QgsFeatureRequest.NoGeometry
+    return QgsFeatureRequest.Flag.NoGeometry
 
 
 def checks_geometry(context):

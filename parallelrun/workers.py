@@ -72,8 +72,10 @@ def no_window_flags():
 def stop_process(process, force=False):
     """Stop a worker and everything it started (GDAL tools start their own programs)."""
     if os.name == 'nt':
-        # ending only the .bat would leave the real worker running
-        subprocess.run(['taskkill', '/T', '/F', '/PID', str(process.pid)], capture_output=True,
+        # ending only the .bat would leave the real worker running. the full path makes sure
+        # it is the taskkill of Windows, not another program with the same name
+        taskkill = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'taskkill.exe')
+        subprocess.run([taskkill, '/T', '/F', '/PID', str(process.pid)], capture_output=True,
                        **no_window_flags())
     else:
         try:

@@ -1,0 +1,4 @@
+[bandit]
+# B404, B603: the plugin must start qgis_process, that is how it uses more cores. every call passes
+# a list of arguments and never uses a shell, so no text from the user can become a command
+skips = B404,B603
