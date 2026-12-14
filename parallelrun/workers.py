@@ -111,6 +111,9 @@ def worker_env():
     gdal_data = gdal.GetConfigOption('GDAL_DATA')
     if gdal_data:
         env.setdefault('GDAL_DATA', gdal_data)
+    if sys.platform == 'darwin':
+        # a worker needs no window. without this, macOS shows a QGIS icon in the Dock for each one
+        env['QT_QPA_PLATFORM'] = 'offscreen'
     return env
 
 
