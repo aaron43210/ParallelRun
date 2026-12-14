@@ -1,20 +1,62 @@
-# Run in an empty folder. Set PROJ_DATA to the folder in QGIS.app that holds proj.db.
-import subprocess,time,json,sqlite3,sys
-from concurrent.futures import ThreadPoolExecutor
-Q='/Applications/QGIS-LTR.app/Contents/MacOS/qgis_process'
-def run(alg,inputs):
-    r=subprocess.run([Q,'--skip-loading-plugins','--no-python','run',alg,'-'],input=json.dumps({'inputs':inputs}),capture_output=True,text=True)
-    if r.returncode: print('ERR',alg,(r.stderr+r.stdout)[-600:]); sys.exit(1)
-def stat(f):
-    c=sqlite3.connect(f); t=c.execute('select table_name from gpkg_contents').fetchone()[0]
-    return c.execute(f'select count(*) from "{t}"').fetchone()[0]
-run('native:randompointsinextent',{'EXTENT':'0,100000,0,100000 [EPSG:3857]','POINTS_NUMBER':480000,'TARGET_CRS':'EPSG:3857','OUTPUT':'big.gpkg'})
-B={'DISTANCE':300,'SEGMENTS':30,'DISSOLVE':False}
-t=time.time(); run('native:buffer',{**B,'INPUT':'big.gpkg','OUTPUT':'one.gpkg'}); s=time.time()-t
-N=8
-t=time.time()
-with ThreadPoolExecutor(N) as ex: list(ex.map(lambda i:run('native:buffer',{**B,'INPUT':f'big.gpkg|layername=big|subset=fid > {i*60000} AND fid <= {(i+1)*60000}','OUTPUT':f'part{i}.gpkg'}),range(N)))
-m=time.time()-t
-run('native:mergevectorlayers',{'LAYERS':[f'part{i}.gpkg' for i in range(N)],'OUTPUT':'merged.gpkg'})
-tot=time.time()-t
-print('serial',round(s,2),'chunks',round(m,2),'chunks+merge',round(tot,2),'speedup with merge',round(s/tot,2)); print('rows',stat('one.gpkg'),stat('merged.gpkg'))
+# Benchmark: one Buffer run on a big layer, normal run compared with the plugin's split run
+# run with tests/run_in_qgis.sh -u benchmarks/split_speedup.py
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from qgis.core import QgsApplication, QgsVectorLayer
+
+app = QgsApplication([], True)
+app.initQgis()
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import processing
+from processing.core.Processing import Processing
+from processing.tools import dataobjects
+from parallelrun import split_run
+
+FEATURES = 480000
+EXTENT = '0,100000,0,100000 [EPSG:3857]'
+
+Processing.initialize()
+work_dir = tempfile.mkdtemp(prefix='parallelrun_bench_')
+
+
+def path_of(name):
+    return os.path.join(work_dir, name + '.gpkg')
+
+
+def make_points(name, count):
+    processing.run('native:randompointsinextent', {'EXTENT': EXTENT, 'POINTS_NUMBER': count,
+                   'TARGET_CRS': 'EPSG:3857', 'OUTPUT': path_of(name)})
+
+
+# make the input
+make_points('points', FEATURES)
+parameters = {'INPUT': path_of('points'), 'DISTANCE': 300, 'SEGMENTS': 30}
+
+# normal run
+parameters['OUTPUT'] = path_of('normal')
+start = time.monotonic()
+processing.run('native:buffer', parameters, context=dataobjects.createContext())
+normal_seconds = time.monotonic() - start
+print('features:', FEATURES, ' normal run:', format(normal_seconds, '.2f'), 's')
+
+# split run, with the 1% sample and the merge counted in
+alg = QgsApplication.processingRegistry().algorithmById('native:buffer')
+for cores in (4, 8):
+    parameters['OUTPUT'] = path_of('split' + str(cores))
+    start = time.monotonic()
+    plan, reason = split_run.make_plan(alg, parameters, dataobjects.createContext(), cores)
+    if plan is None:
+        print('cores:', cores, ' not split:', reason)
+        continue
+    split_run.run_plan('native:buffer', plan)
+    seconds = time.monotonic() - start
+    same = (QgsVectorLayer(path_of('split' + str(cores))).featureCount()
+            == QgsVectorLayer(path_of('normal')).featureCount())
+    print('cores:', cores, ' time:', format(seconds, '.2f'), 's  speedup:',
+          format(normal_seconds / seconds, '.2f'), ' same feature count:', same)
+os._exit(0)

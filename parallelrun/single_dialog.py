@@ -10,8 +10,11 @@
 #   Step 3: Vector tools: make a split plan. No plan (too small, selection ...): run normally.
 #   Step 4: Run the plan in a background task; show progress and log in this dialog.
 #   Step 5: When the task ends, load the result layers and finish like a normal run.
+#           If a worker had trouble, run the tool again the normal way.
+import html
 import json
 
+from processing.core.ProcessingConfig import ProcessingConfig
 from processing.gui.AlgorithmDialog import AlgorithmDialog
 from processing.gui.AlgorithmDialogBase import AlgorithmDialogBase
 from processing.tools import dataobjects
@@ -26,15 +29,16 @@ from qgis.core import (
     QgsSettings,
     QgsTask,
 )
+from qgis.gui import QgsGui
 from qgis.PyQt import sip
 from qgis.PyQt.QtWidgets import QLabel, QLayout, QMessageBox, QSpinBox
 
-from . import compat, config, rules, split_run
+from . import calibration, compat, config, rules, split_run, workers
 
 # the original methods, kept so uninstall() can put them back
 _original = {}
 
-# qgsTask.fromFunction tasks are deleted unless Python keeps a reference
+# a QgsTask.fromFunction task is deleted unless Python keeps a reference
 _tasks = []
 
 
@@ -48,8 +52,8 @@ def _patched_init(self, *args, **kwargs):
     spin.setRange(1, config.MAX_CORES)
     saved = QgsSettings().value(config.SETTING_CORES, config.DEFAULT_CORES, int)
     spin.setValue(min(saved, config.MAX_CORES))
-    spin.setToolTip('Number of CPU cores. 1 runs the normal QGIS way. it runs normally '
-                    'when the layer is too small to gain.')
+    spin.setToolTip('Number of CPU cores. 1 runs the normal QGIS way. '
+                    'A layer that is too small to gain also runs the normal way.')
     label = QLabel('Cores')
     label.setBuddy(spin)
 
@@ -120,7 +124,7 @@ def _give_temporary_outputs_a_file(alg, parameters):
             parameters[output.name()] = temp_path
 
 
-def _layers_to_load(alg, parameters):
+def layers_to_load(alg, parameters):
     # {output name: (layer name, project)} for outputs with "Open output file after running"
     load = {}
     for output in alg.destinationParameterDefinitions():
@@ -128,6 +132,35 @@ def _layers_to_load(alg, parameters):
         if isinstance(value, QgsProcessingOutputLayerDefinition) and value.destinationProject is not None:
             load[output.name()] = (value.destinationName or output.description(), value.destinationProject)
     return load
+
+
+def add_layers_to_load(context, load, results):
+    """Tell QGIS which result files to open in the project (load comes from layers_to_load)."""
+    for name in load:
+        if results.get(name):
+            layer_name, project = load[name]
+            details = QgsProcessingContext.LayerDetails(layer_name, project, name)
+            context.addLayerToLoadOnCompletion(results[name], details)
+
+
+def _run_normally(self, reason):
+    # write down why, then let QGIS do its own run
+    QgsMessageLog.logMessage(self.algorithm().id() + ': ran normally because ' + reason, config.TAG,
+                             compat.level('Info'))
+    # _original is empty when the plugin was switched off while a task was running
+    original_run = _original.get('runAlgorithm', AlgorithmDialog.runAlgorithm)
+    return original_run(self)
+
+
+def _add_to_history(alg, parameters, context):
+    # a normal run shows up in Processing > History, so do the same
+    details = {'python_command': alg.asPythonCommand(parameters, context), 'algorithm_id': alg.id(),
+               'parameters': alg.asMap(parameters, context)}
+    command, ok = alg.asQgisProcessCommand(parameters, context)
+    if ok:
+        details['process_command'] = command
+    QgsGui.historyProviderRegistry().addEntry('processing', details)
+    compat.call_if_present(QgsGui.instance().processingRecentAlgorithmLog(), 'push', alg.id())
 
 
 def _patched_run(self):
@@ -151,51 +184,81 @@ def _patched_run(self):
     parameters = _read_parameters(self)
     if parameters is None:
         return
+    # QGIS asks a question when the inputs do not share one crs, so leave that to the normal run
+    if ProcessingConfig.getSetting(ProcessingConfig.WARN_UNMATCHING_CRS) and \
+            not alg.validateInputCrs(parameters, context):
+        return _run_normally(self, 'the inputs do not all use the same CRS')
     _give_temporary_outputs_a_file(alg, parameters)
-    plan, reason = split_run.make_plan(alg, parameters, context, cores)
+    try:
+        plan, reason = split_run.make_plan(alg, parameters, context, cores)
+    except Exception as error:  # noqa: a problem in our checks must never stop the user's run
+        plan = None
+        reason = 'the split check failed (' + str(error) + ')'
     if plan is None:
-        QgsMessageLog.logMessage(alg.id() + ': ran normally because ' + reason, config.TAG, compat.level('Info'))
-        return _original['runAlgorithm'](self)
+        return _run_normally(self, reason)
 
     # Step 4: run in the background; the dialog shows progress and log as in a normal run
     self.algorithmAboutToRun.emit(context)
-    load = _layers_to_load(alg, parameters)
+    load = layers_to_load(alg, parameters)
     self.blockControlsWhileRunning()
     compat.call_if_present(self, 'setExecutedAnyResult', True)
     self.clearProgress()
     compat.call_if_present(feedback, 'pushVersionInfo', alg.provider())
-    self.setInfo('<b>' + alg.displayName() + ' on ' + str(cores) + ' cores: ' + plan.reason + '</b>',
-                 escapeHtml=False)
+    self.setInfo('<b>' + html.escape(alg.displayName()) + ' on ' + str(plan.cores) + ' cores: '
+                 + html.escape(plan.reason) + '</b>', escapeHtml=False)
     compat.call_if_present(feedback, 'pushCommandInfo', json.dumps(plan.jobs[0]))
+    try:
+        _add_to_history(alg, parameters, context)
+    except (AttributeError, TypeError):
+        pass  # the history works differently in this QGIS; the run itself does not need it
     self.showLog()
     self.cancelButton().setEnabled(True)
     spin.setEnabled(False)
 
     def background(task):
-        return split_run.run_plan(alg.id(), plan, cores, feedback.isCanceled, feedback.setProgress)
+        def is_canceled():
+            # Cancel in this dialog, or the x in the QGIS task bar
+            return feedback.isCanceled() or task.isCanceled()
+
+        def show_progress(percent):
+            feedback.setProgress(percent)
+            task.setProgress(percent)
+
+        return split_run.run_plan(alg.id(), plan, is_canceled, show_progress)
 
     # Step 5: back on the QGIS window thread
     def finished(exception, results=None):
         _tasks.remove(task)
+        cancelled = isinstance(exception, workers.Cancelled) or task.isCanceled()
         if sip.isdeleted(self):
+            # the user closed the dialog, so the log panel is the only place left to tell the result
+            if exception is None:
+                text = 'finished: ' + str(results)
+            else:
+                text = 'did not finish: ' + str(exception)
+            QgsMessageLog.logMessage(alg.id() + ' ' + text, config.TAG, compat.level('Info'))
             return
         self.cancelButton().setEnabled(False)
         spin.setEnabled(True)
-        if exception is not None:
-            feedback.reportError(str(exception))
+        if exception is not None and not cancelled:
+            # a worker had trouble: the normal run gives the right result, or QGIS's own error
+            self.resetGui()
+            _run_normally(self, str(exception))
+            return
+        if cancelled:
+            feedback.reportError('cancelled')
             results = {}
-        for name in load:
-            if results.get(name):
-                layer_name, project = load[name]
-                details = QgsProcessingContext.LayerDetails(layer_name, project, name)
-                context.addLayerToLoadOnCompletion(results[name], details)
+        else:
+            # teach this machine's numbers from what really happened
+            calibration.learn_from_run(plan)
+        add_layers_to_load(context, load, results)
         compat.call_if_present(feedback, 'pushFormattedResults', alg, context, results)
         self.iterateParam = None  # finish() reads it; the original run sets it
-        self.finish(exception is None, results, context, feedback)
+        self.finish(not cancelled, results, context, feedback)
         self.feedback = None
         self.context = None
 
-    task = QgsTask.fromFunction(alg.displayName() + ' on ' + str(cores) + ' cores', background,
+    task = QgsTask.fromFunction(alg.displayName() + ' on ' + str(plan.cores) + ' cores', background,
                                 on_finished=finished)
     _tasks.append(task)
     QgsApplication.taskManager().addTask(task)

@@ -3,15 +3,18 @@
 # checked by running every one of the 100 splittable tools normally and split into 4 parts:
 # all 100 gave identical output, and 15 tools the rule rejects all gave different output.
 from qgis.core import (
+    QgsApplication,
     QgsExpression,
+    QgsExpressionContextUtils,
     QgsProcessingFeatureBasedAlgorithm,
     QgsProcessingParameterExpression,
     QgsProcessingParameterFeatureSink,
     QgsProcessingParameterFeatureSource,
     QgsProcessingParameterVectorLayer,
+    QgsProject,
 )
 
-from . import compat, config
+from . import compat
 
 # tools that are not "feature based" in QGIS's code, but still handle each feature on its own
 PER_FEATURE = {
@@ -32,8 +35,11 @@ DENY = {
 # expression functions that read other rows or give a new value each time
 ROW_DEPENDENT_FUNCTIONS = {'rand', 'randf', 'uuid', 'get_feature', 'get_feature_by_id'}
 
-# filled on first use: the names of the aggregate functions (mean, sum, count ...)
-_aggregate_names = set()
+# expression functions that read the open project or hide another expression inside a text.
+# functions that take a layer are found by their parameter names, so they are not listed here
+PROJECT_FUNCTIONS = {'eval', 'eval_template', 'maptip', 'display_expression', 'represent_value',
+                     'represent_attributes', 'project_color', 'project_color_object',
+                     'item_variables', 'map_credits', 'is_layer_visible', 'load_layer'}
 
 
 def split_parameter(alg):
@@ -44,24 +50,70 @@ def split_parameter(alg):
     return None
 
 
-def expression_problem(text):
-    """Tell whether an expression needs the whole layer or the row order."""
-    # build the aggregate list once (Time O(f), f = number of QGIS functions)
-    if not _aggregate_names:
-        for function in QgsExpression.Functions():
-            if 'Aggregates' in function.groups():
-                _aggregate_names.add(function.name().lower())
-
-    expression = QgsExpression(text)
-    if 'row_number' in expression.referencedVariables():
-        return '@row_number'
-
-    problems = []
+def _functions_used(expression):
+    # the QgsExpressionFunction objects an expression calls (Time O(f), f = number of QGIS functions)
+    names = set()
     for name in expression.referencedFunctions():
-        name = name.lower()
-        if name in _aggregate_names or name in ROW_DEPENDENT_FUNCTIONS:
-            problems.append(name)
+        names.add(name.lower())
+    used = []
+    for function in QgsExpression.Functions():
+        if function.name().lower() in names:
+            used.append(function)
+    return used
+
+
+def _project_variables():
+    # names that have a value only inside this QGIS: project, layer and custom global variables
+    project = QgsProject.instance()
+    names = set(QgsExpressionContextUtils.projectScope(project).variableNames())
+    names.update(QgsApplication.customVariables())
+    for layer in project.mapLayers().values():
+        names.update(QgsExpressionContextUtils.layerScope(layer).variableNames())
+    return names
+
+
+def worker_problem(text):
+    """What an expression uses that a worker process does not have, or ''.
+    a worker never gets the project, so @project_title would be empty there without any error."""
+    expression = QgsExpression(text)
+    problems = []
+    project_names = _project_variables()
+    for name in expression.referencedVariables():
+        # an empty name means the variable name is built while running, so we can not check it
+        if name == '' or name.startswith('layer') or name in project_names:
+            problems.append('@' + name)
+
+    for function in _functions_used(expression):
+        takes_layer = False
+        for param in function.parameters():
+            if param.name() == 'layer':
+                takes_layer = True
+        # functions written by the user in Python do not exist in a worker
+        is_custom = not type(function).__module__.startswith('qgis._')
+        if takes_layer or is_custom or function.name() in PROJECT_FUNCTIONS:
+            problems.append(function.name())
     return ', '.join(sorted(problems))
+
+
+def split_problem(text):
+    """What an expression uses that needs the whole layer or the row order, or ''."""
+    expression = QgsExpression(text)
+    problems = []
+    if 'row_number' in expression.referencedVariables():
+        problems.append('@row_number')
+    for function in _functions_used(expression):
+        if 'Aggregates' in function.groups() or function.name() in ROW_DEPENDENT_FUNCTIONS:
+            problems.append(function.name())
+    return ', '.join(sorted(problems))
+
+
+def expressions_problem(alg, parameters):
+    """Check every expression of a tool for things a worker does not have; returns the reason, or ''."""
+    for text in _expressions_in(alg, parameters):
+        problem = worker_problem(text)
+        if problem:
+            return 'the expression uses ' + problem + ', which only this QGIS window knows'
+    return ''
 
 
 def _expressions_in(alg, parameters):
@@ -77,7 +129,7 @@ def _expressions_in(alg, parameters):
             # refactor fields and similar tools hold a list of field maps
             for item in value:
                 if isinstance(item, dict):
-                    texts.append(item.get('expression', ''))
+                    texts.append(str(item.get('expression', '')))
     return texts
 
 
@@ -87,9 +139,6 @@ def is_splittable(alg, parameters=None):
         parameters = {}
     alg_id = alg.id()
 
-    provider = alg.provider()
-    if provider is None or provider.id() not in config.SAFE_PROVIDERS:
-        return False, 'this provider cannot read part of a layer safely'
     if alg_id in DENY:
         return False, DENY[alg_id]
     if not isinstance(alg, QgsProcessingFeatureBasedAlgorithm) and alg_id not in PER_FEATURE:
@@ -109,16 +158,23 @@ def is_splittable(alg, parameters=None):
         return False, 'Dissolve result joins features from all parts'
 
     for text in _expressions_in(alg, parameters):
-        problem = text and expression_problem(text)
+        problem = split_problem(text)
         if problem:
             return False, 'the expression uses ' + problem + ', which needs the whole layer or the row order'
+    problem = expressions_problem(alg, parameters)
+    if problem:
+        return False, problem
 
     return True, 'each feature is handled on its own'
 
 
 def uses_gdal_threads(alg):
-    """Tell whether a GDAL tool can use N threads by itself (warp-based tools)."""
-    return alg.id() in config.GDAL_WARP_ALGORITHMS
+    """Tell whether a GDAL tool can use N threads by itself: it has the warp MULTITHREADING
+    switch and an EXTRA box for '-wo NUM_THREADS=N'."""
+    provider = alg.provider()
+    if provider is None or provider.id() != 'gdal':
+        return False
+    return alg.parameterDefinition('MULTITHREADING') is not None and alg.parameterDefinition('EXTRA') is not None
 
 
 def can_use_cores(alg):

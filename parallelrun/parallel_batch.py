@@ -6,26 +6,36 @@
 # algorithm, when Run is pressed
 #   Step 1: Cores is 1: run the normal QGIS way.
 #   Step 2: Turn each valid row into an asMap() job; refuse temporary outputs.
-#   Step 3: Run the jobs in a background task, N at a time (workers.run_jobs).
-#   Step 4: Log each row's result and show a summary in the message bar.
+#   Step 3: Run the jobs in a background task, N at a time (workers.run_jobs). First check that
+#           the workers know the tool and no input has invalid geometries.
+#   Step 4: Log each row's result, load the layers, and show a summary in the message bar.
+import os
+import shutil
+import tempfile
+
 from processing.gui.BatchAlgorithmDialog import BatchAlgorithmDialog
+from processing.gui.Postprocessing import handleAlgorithmResults
+from processing.tools import dataobjects
 from qgis.core import (
     QgsApplication,
     QgsMessageLog,
     QgsProcessing,
+    QgsProcessingFeedback,
     QgsProcessingOutputLayerDefinition,
+    QgsProject,
     QgsSettings,
     QgsTask,
 )
+from qgis.PyQt import sip
 from qgis.PyQt.QtWidgets import QHBoxLayout, QLabel, QSpinBox
 from qgis.utils import iface
 
-from . import compat, config, workers
+from . import calibration, compat, config, memory, rules, single_dialog, split_run, workers
 
 # the original methods, kept so uninstall() can put them back
 _original = {}
 
-# qgsTask.fromFunction tasks are deleted unless Python keeps a reference
+# a QgsTask.fromFunction task is deleted unless Python keeps a reference
 _tasks = []
 
 
@@ -54,6 +64,15 @@ def _is_temporary(value):
     return value == QgsProcessing.TEMPORARY_OUTPUT
 
 
+def _output_text(value):
+    # the output path as text, or '' when the output is skipped
+    if isinstance(value, QgsProcessingOutputLayerDefinition):
+        value = value.sink.staticValue()
+    if value is None:
+        return ''
+    return os.path.normcase(os.path.abspath(str(value))) if str(value) else ''
+
+
 def report(alg_id, results):
     """Write one log line per row and count the failed rows."""
     failed = 0
@@ -76,6 +95,24 @@ def report(alg_id, results):
     return failed
 
 
+def _run_normally(self, reason):
+    # tell the user why, then let QGIS do its own batch
+    self.messageBar().pushInfo(config.TAG, reason + '. Running the batch the normal way.')
+    # _original is empty when the plugin was switched off while a task was running
+    original_run = _original.get('runAlgorithm', BatchAlgorithmDialog.runAlgorithm)
+    return original_run(self)
+
+
+def _load_layers(alg, loads, results):
+    # open the result files of every finished row, with QGIS's own styles and group settings
+    feedback = QgsProcessingFeedback()
+    for row in range(len(results)):
+        if results[row] is not None and results[row][0] and loads[row]:
+            context = dataobjects.createContext(feedback)
+            single_dialog.add_layers_to_load(context, loads[row], results[row][1])
+            handleAlgorithmResults(alg, context, feedback, results[row][1])
+
+
 def _patched_run(self):
     cores = self.parallelrun_cores.value()
     QgsSettings().setValue(config.SETTING_CORES, cores)
@@ -88,18 +125,46 @@ def _patched_run(self):
     alg = self.algorithm()
     panel = self.mainWidget()
     context = self.processingContext()
+    project = None
+    if panel.checkLoadLayersOnCompletion.isChecked():
+        project = QgsProject.instance()
     jobs = []
+    loads = []
+    check_sources = []
+    used_outputs = {}
     for row in range(panel.batchRowCount()):
-        parameters, ok = panel.parametersForRow(row=row, context=context, destinationProject=None,
+        parameters, ok = panel.parametersForRow(row=row, context=context, destinationProject=project,
                                                 warnOnInvalid=True)
         if not ok:
             continue
-        for value in parameters.values():
+        row_name = 'Row ' + str(row + 2)
+        for output in alg.destinationParameterDefinitions():
+            value = parameters.get(output.name())
             if _is_temporary(value):
-                self.messageBar().pushWarning(config.TAG, 'Row ' + str(row + 2) + ': choose an output file. '
+                self.messageBar().pushWarning(config.TAG, row_name + ': choose an output file. '
                                               'Temporary outputs cannot be used with 2 or more cores.')
                 return
+            # two rows writing one file at the same time would corrupt it
+            path = _output_text(value)
+            if path:
+                problem = split_run.encoding_problem(value, path, context)
+                if problem:
+                    return _run_normally(self, row_name + ', ' + problem)
+                if path in used_outputs:
+                    self.messageBar().pushWarning(config.TAG, row_name + ' and ' + used_outputs[path]
+                                                  + ' write the same file: ' + path)
+                    return
+                used_outputs[path] = row_name
+        # a worker cannot see selections, memory layers, unsaved edits or the project
+        problem = split_run.inputs_problem(alg, parameters, context) or rules.expressions_problem(alg, parameters)
+        if problem:
+            return _run_normally(self, row_name + ', ' + problem)
+        # many rows often share one overlay, so check every layer only once
+        for layer in split_run.layers_to_check(alg, parameters, context):
+            if layer.source() not in check_sources:
+                check_sources.append(layer.source())
         jobs.append(alg.asMap(parameters, context))
+        loads.append(single_dialog.layers_to_load(alg, parameters))
     if not jobs:
         return
 
@@ -107,17 +172,36 @@ def _patched_run(self):
     alg_id = alg.id()
     count = len(jobs)
 
+    check_dir = tempfile.mkdtemp(prefix='parallelrun_')
+    check_jobs = []
+    for source in check_sources:
+        check_jobs.append(split_run.check_job(source, check_dir, len(check_jobs), context))
+
     def background(task):
-        return workers.run_jobs(alg_id, jobs, cores, task.isCanceled, task.setProgress)
+        try:
+            if not calibration.worker_knows_tool(alg_id):
+                raise workers.RunNormally('a worker process cannot load this tool')
+            split_run.stop_if_invalid(check_jobs, cores, task.isCanceled)
+        finally:
+            shutil.rmtree(check_dir, ignore_errors=True)
+        fitting = memory.cores_that_fit(cores, calibration.worker_bytes(alg_id), config.MEMORY_SHARE)
+        results = workers.run_jobs(alg_id, jobs, fitting, task.isCanceled, task.setProgress)
+        for path in used_outputs:
+            split_run.fix_cpg(path)
+        return results
 
     # Step 4: back on the QGIS window thread
     def finished(exception, results=None):
         _tasks.remove(task)
+        if isinstance(exception, workers.RunNormally) and not sip.isdeleted(self):
+            _run_normally(self, str(exception))
+            return
         if exception is not None:
             QgsMessageLog.logMessage(str(exception), config.TAG, compat.level('Critical'))
             failed = count
         else:
             failed = report(alg_id, results)
+            _load_layers(alg, loads, results)
         if iface is not None:
             if failed == 0:
                 level = compat.level('Success')

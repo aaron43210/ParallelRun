@@ -4,15 +4,32 @@
 #   Test 2: fid_ranges covers every fid once; add_gdal_threads adds the thread options
 #   Test 3: a large Intersection run on 8 cores gives the same features as a normal run
 #   Test 4: a small layer runs the normal way (no split)
-#   Test 5: uninstall puts QGIS's own methods back
+#   Test 5: Shapefile and GeoJSON inputs split correctly too (fid read from GDAL)
+#   Test 5b: bugs found in review stay fixed
+#   Test 5c: things only this QGIS window knows (project, changed layers) are never split
+#   Test 5d: invalid geometries: the dialog gives the same result as a normal run
+#   Test 6: machine numbers are measured, C++ tools start without Python, GDAL list is found
+#   Test 7: uninstall puts QGIS's own methods back
 import os
+import shutil
 import sys
 import tempfile
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from qgis.core import QgsApplication, QgsProject, QgsVectorLayer
+from qgis.core import (
+    QgsApplication,
+    QgsCoordinateReferenceSystem,
+    QgsFeature,
+    QgsFeatureRequest,
+    QgsField,
+    QgsGeometry,
+    QgsProcessingFeatureSourceDefinition,
+    QgsProject,
+    QgsVectorLayer,
+)
+from qgis.PyQt.QtCore import QMetaType
 
 app = QgsApplication([], True)
 app.initQgis()
@@ -23,7 +40,7 @@ from processing.core.Processing import Processing
 from processing.core.ProcessingConfig import ProcessingConfig
 from processing.gui.AlgorithmDialog import AlgorithmDialog
 import parallelrun
-from parallelrun import single_dialog, split_run
+from parallelrun import calibration, rules, single_dialog, split_run, workers
 
 Processing.initialize()
 original_init = AlgorithmDialog.__init__
@@ -77,6 +94,14 @@ def run_dialog(dialog):
     return time.monotonic() - start
 
 
+def wait_for_results(dialog):
+    # after a split run gives up, the normal run follows in its own QGIS task
+    start = time.monotonic()
+    while not dialog.results() and time.monotonic() - start < 30:
+        app.processEvents()
+        time.sleep(0.02)
+
+
 # Test 1: the field shows only where it can help
 expected = {'native:buffer': True, 'native:intersection': True, 'native:clip': True,
             'gdal:warpreproject': True, 'native:dissolve': False, 'native:union': False,
@@ -113,7 +138,6 @@ dialog = open_dialog('native:intersection')
 dialog.setParameters({'INPUT': big, 'OVERLAY': overlay, 'OUTPUT': split_out})
 dialog.parallelrun_cores.setValue(8)
 split_seconds = run_dialog(dialog)
-log_text = dialog.textLog.toPlainText() if hasattr(dialog, 'textLog') else ''
 print('normal', format(normal_seconds, '.2f'), 's, 8 cores', format(split_seconds, '.2f'),
       's, speedup', format(normal_seconds / split_seconds, '.2f'), flush=True)
 print('dialog results:', dialog.results())
@@ -132,7 +156,174 @@ plan, reason = split_run.make_plan(dialog.algorithm(), {'INPUT': small, 'DISTANC
 print('small layer plan:', plan, '| reason:', reason)
 assert plan is None
 
-# Test 5: uninstall
+# Test 5: other formats. force the split, since these layers are too small to gain
+real_gain = split_run.split_gain
+
+
+def always_gain(start_seconds, fixed_seconds, feature_seconds, output_vertices, cores):
+    return 99.0
+
+
+split_run.split_gain = always_gain
+buffer_alg = registry.algorithmById('native:buffer')
+for extension in ('.shp', '.geojson'):  # GeoJSON must use GDAL's FID, not its 'id' field
+    source = os.path.join(work_dir, 'format_in' + extension)
+    processing.run('native:savefeatures', {'INPUT': small, 'OUTPUT': source})
+    normal_path = os.path.join(work_dir, 'format_normal' + extension)
+    split_path = os.path.join(work_dir, 'format_split' + extension)
+    buffer_parameters = {'INPUT': source, 'DISTANCE': 25, 'OUTPUT': normal_path}
+    processing.run('native:buffer', buffer_parameters)
+    context = dialog.processingContext()
+    plan, reason = split_run.make_plan(buffer_alg, {'INPUT': source, 'DISTANCE': 25, 'OUTPUT': split_path}, context, 4)
+    assert plan is not None, reason
+    split_run.run_plan('native:buffer', plan)
+    print(extension, 'fid filter:', plan.jobs[0]['inputs']['INPUT'].split('|')[-1])
+    assert feature_rows(split_path) == feature_rows(normal_path), extension + ' split differs'
+    print(extension, 'split output equals normal output:', len(feature_rows(split_path)), 'features')
+
+# Test 5b: review bugs. still forcing the split, so only the checks decide
+intersection_alg = registry.algorithmById('native:intersection')
+context = dialog.processingContext()
+overlay_layer = QgsVectorLayer(overlay, 'overlay', 'ogr')
+QgsProject.instance().addMapLayer(overlay_layer)
+overlay_layer.selectByIds([1, 2])
+selected_overlay = QgsProcessingFeatureSourceDefinition(overlay_layer.id(), True)
+plan, reason = split_run.make_plan(intersection_alg, {'INPUT': small, 'OVERLAY': selected_overlay,
+                                   'OUTPUT': os.path.join(work_dir, 'b1.gpkg')}, context, 4)
+print('selected features in the overlay:', reason)
+assert plan is None and 'selected' in reason
+
+memory_overlay = overlay_layer.materialize(QgsFeatureRequest())
+QgsProject.instance().addMapLayer(memory_overlay)
+plan, reason = split_run.make_plan(intersection_alg, {'INPUT': small, 'OVERLAY': memory_overlay.id(),
+                                   'OUTPUT': os.path.join(work_dir, 'b2.gpkg')}, context, 4)
+print('memory layer as overlay:', reason)
+assert plan is None and 'temporary layer' in reason
+
+plan, reason = split_run.make_plan(buffer_alg, {'INPUT': small, 'DISTANCE': 5,
+                                   'OUTPUT': os.path.join(work_dir, 'b3.notaformat')}, context, 4)
+print('unknown output format:', reason)
+assert plan is None
+
+nearest_alg = registry.algorithmById('native:joinbynearest')
+plan, reason = split_run.make_plan(nearest_alg, {'INPUT': small, 'INPUT_2': overlay, 'NEIGHBORS': 1,
+                                   'OUTPUT': os.path.join(work_dir, 'b4.gpkg'), 'NON_MATCHING': None}, context, 4)
+print('skipped optional output, outputs merged:', list(plan.outputs))
+assert list(plan.outputs) == ['OUTPUT']
+split_run.run_plan('native:joinbynearest', plan)
+assert not os.path.exists('None'), 'a file named None was written'
+
+print('answer after plugin noise:', workers.read_answer('plugin says hi {x}\n{"results": {"OUTPUT": "a"}}\n'))
+assert workers.read_answer('noise\n{"results": {}}') == {'results': {}}
+
+
+# Test 5c: every case here would give a wrong result without any error, so none may be split
+def why_not_split(alg_id, parameters):
+    # the reason make_plan gives for not splitting, with the gain check forced to yes
+    plan, reason = split_run.make_plan(registry.algorithmById(alg_id), parameters, context, 4)
+    print(alg_id, 'not split because:', reason)
+    assert plan is None, alg_id + ' was split'
+    return reason
+
+
+out = os.path.join(work_dir, 'c.gpkg')
+for text in ('@project_title', '@layer_name', "overlay_within('overlay')", "eval('1')", 'sum("fid")', '@row_number'):
+    reason = why_not_split('native:extractbyexpression', {'INPUT': small, 'EXPRESSION': text, 'OUTPUT': out})
+    assert 'the expression uses' in reason
+assert rules.worker_problem('"fid" * 2 + length("name")') == '', 'a simple expression stays allowed'
+assert rules.worker_problem('sum("fid")') == '', 'a whole batch row can still use an aggregate'
+
+small_layer = QgsVectorLayer(small, 'small', 'ogr')
+QgsProject.instance().addMapLayer(small_layer)
+buffer_parameters = {'INPUT': small_layer.id(), 'DISTANCE': 5, 'OUTPUT': out}
+plan, reason = split_run.make_plan(buffer_alg, buffer_parameters, context, 4)
+assert plan is not None, 'an unchanged project layer is fine: ' + reason
+shutil.rmtree(plan.work_dir)
+virtual_index = small_layer.addExpressionField('7', QgsField('seven', QMetaType.Type.Int))
+assert 'virtual' in why_not_split('native:buffer', buffer_parameters)
+small_layer.removeExpressionField(virtual_index)
+small_layer.setCrs(QgsCoordinateReferenceSystem('EPSG:32643'))
+assert 'CRS' in why_not_split('native:buffer', buffer_parameters)
+QgsProject.instance().removeMapLayer(small_layer.id())  # a path input would find this changed layer too
+
+each_feature = QgsProcessingFeatureSourceDefinition(small)
+each_feature.flags = QgsProcessingFeatureSourceDefinition.Flag.FlagCreateIndividualOutputPerInputFeature
+assert 'iterate' in why_not_split('native:buffer', {'INPUT': each_feature, 'DISTANCE': 5, 'OUTPUT': out})
+assert 'replace an input' in why_not_split('native:buffer', {'INPUT': small, 'DISTANCE': 5, 'OUTPUT': small})
+
+empty = os.path.join(work_dir, 'empty.gpkg')
+processing.run('native:extractbyexpression', {'INPUT': small, 'EXPRESSION': 'false', 'OUTPUT': empty})
+assert 'empty' in why_not_split('native:buffer', {'INPUT': empty, 'DISTANCE': 5, 'OUTPUT': out})
+
+# Test 5d: one bow-tie polygon (it crosses itself) at the end, outside the sample, with the
+# Processing setting "skip invalid features"
+with_bad = os.path.join(work_dir, 'with_bad.gpkg')
+processing.run('native:savefeatures', {'INPUT': make_polygons('good', 3000, 150), 'OUTPUT': with_bad})
+bad_layer = QgsVectorLayer(with_bad, 'with_bad', 'ogr')
+bow_tie = QgsFeature(bad_layer.fields())
+bow_tie.setGeometry(QgsGeometry.fromWkt('MultiPolygon(((0 0, 100 100, 100 0, 0 100, 0 0)))'))
+ok, added = bad_layer.dataProvider().addFeatures([bow_tie])
+assert ok
+bad_layer = None  # closes the file
+ProcessingConfig.setSettingValue(ProcessingConfig.FILTER_INVALID_GEOMETRIES, 1)
+skip_out = os.path.join(work_dir, 'skip.gpkg')
+dialog = open_dialog('native:centroids')
+dialog.setParameters({'INPUT': with_bad, 'OUTPUT': skip_out})
+dialog.parallelrun_cores.setValue(4)
+run_dialog(dialog)
+wait_for_results(dialog)
+print('with one invalid polygon of 3001:', len(feature_rows(skip_out)), 'centroids')
+assert len(feature_rows(skip_out)) == 3000, 'the invalid polygon must be skipped, as in a normal run'
+
+# a worker that breaks must not cost the user the result: the normal run takes over
+real_run_jobs = workers.run_jobs
+
+
+def broken_run_jobs(alg_id, jobs, cores, is_canceled=None, on_progress=None):
+    raise RuntimeError('the worker broke (test)')
+
+
+workers.run_jobs = broken_run_jobs
+rescue_out = os.path.join(work_dir, 'rescue.gpkg')
+dialog = open_dialog('native:buffer')
+dialog.setParameters({'INPUT': small, 'DISTANCE': 5, 'OUTPUT': rescue_out})
+dialog.parallelrun_cores.setValue(4)
+run_dialog(dialog)
+wait_for_results(dialog)
+workers.run_jobs = real_run_jobs
+print('result after a broken worker:', len(feature_rows(rescue_out)), 'features')
+assert len(feature_rows(rescue_out)) == 500
+
+# text with accents survives a Shapefile split, also when the output already exists
+accents = os.path.join(work_dir, 'accents.shp')
+processing.run('native:fieldcalculator', {'INPUT': small, 'FIELD_NAME': 'town', 'FIELD_TYPE': 2,
+               'FIELD_LENGTH': 20, 'FORMULA': "'Málaga'", 'OUTPUT': accents})
+for attempt in range(2):
+    accents_out = os.path.join(work_dir, 'accents_out.shp')
+    plan, reason = split_run.make_plan(buffer_alg, {'INPUT': accents, 'DISTANCE': 5, 'OUTPUT': accents_out}, context, 4)
+    split_run.run_plan('native:buffer', plan)
+accents_layer = QgsVectorLayer(accents_out, '', 'ogr')
+towns = accents_layer.uniqueValues(accents_layer.fields().indexFromName('town'))
+print('town names after the split:', towns)
+assert towns == {'Málaga'}
+split_run.split_gain = real_gain
+
+# Test 6: dynamic machine numbers and tool detection
+calibration.forget()
+start_seconds = calibration.worker_start_seconds('native:buffer')
+print('measured worker start-up:', format(start_seconds, '.2f'), 's')
+assert 0 < start_seconds < 30
+print('qgis_process found at:', workers.qgis_process_path())
+assert not workers.is_python_tool('native:buffer'), 'C++ tool should start without Python'
+assert workers.is_python_tool('qgis:linestopolygons'), 'Python tool needs Python'
+gdal_tools = []
+for alg in registry.algorithms():
+    if rules.uses_gdal_threads(alg):
+        gdal_tools.append(alg.id())
+print('GDAL tools with their own threads:', gdal_tools)
+assert 'gdal:warpreproject' in gdal_tools and 'gdal:cliprasterbymasklayer' in gdal_tools
+
+# Test 7: uninstall
 plugin.unload()
 assert AlgorithmDialog.__init__ is original_init and AlgorithmDialog.runAlgorithm is original_run
 assert not hasattr(open_dialog('native:buffer'), 'parallelrun_cores')

@@ -1,5 +1,7 @@
+# plugin start and stop: adds the Cores fields when QGIS loads the plugin, removes them on unload
 from processing.gui.ContextAction import ContextAction
 from processing.gui.ProviderActions import ProviderContextMenuActions
+from qgis.core import QgsApplication, QgsTask
 
 from . import compat, config
 
@@ -34,6 +36,7 @@ class ParallelRunPlugin:
         self.iface = iface
         self.actions = []
         self.hooks = []  # modules we patched, so unload() undoes only those
+        self.warm_up_task = None
 
     def initGui(self):
         # QGIS older than 3.24 can't run a tool in a separate process, so do nothing there
@@ -56,6 +59,12 @@ class ParallelRunPlugin:
             from . import single_dialog
             single_dialog.install()
             self.hooks.append(single_dialog)
+
+        if self.hooks:
+            # measure this computer once in the background, so the first Run does not have to wait
+            from . import calibration
+            self.warm_up_task = QgsTask.fromFunction(config.TAG + ': measuring this computer', calibration.warm_up)
+            QgsApplication.taskManager().addTask(self.warm_up_task)
 
     def unload(self):
         if self.actions:

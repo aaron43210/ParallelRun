@@ -1,12 +1,17 @@
-"""Phase 0 acceptance: 8 native:buffer rows run in parallel from the batch dialog,
-the event loop stays responsive, and outputs match a normal run. Run with tests/run_in_qgis.sh."""
+# Test: Cores field in the batch dialog (run with tests/run_in_qgis.sh -u tests/test_parallel_batch.py)
+#
+#   Test 1: 8 Buffer rows on 8 cores give the same features as a normal run, QGIS stays usable
+#           while they run, and "Load layers on completion" opens every result
+#   Test 2: a row that needs the project runs the normal QGIS way
+import os
 import sys
 import tempfile
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from qgis.core import QgsApplication, QgsVectorLayer
+from qgis.core import QgsApplication, QgsProject, QgsVectorLayer
+from qgis.PyQt import sip
 
 app = QgsApplication([], True)
 app.initQgis()
@@ -18,54 +23,103 @@ from processing.gui.BatchAlgorithmDialog import BatchAlgorithmDialog
 import parallelrun
 from parallelrun import parallel_batch
 
+ROWS = 8
+CORES = 8
+MAX_FREEZE_SECONDS = 0.5  # longer than this and the user feels it
+
 Processing.initialize()
 iface = MagicMock()
 iface.mainWindow.return_value = None
 plugin = parallelrun.classFactory(iface)
 plugin.initGui()
+registry = QgsApplication.processingRegistry()
+work_dir = tempfile.mkdtemp(prefix='parallelrun_batch_')
 
-N, CORES = 8, 8
-tmp = Path(tempfile.mkdtemp(prefix="parallelrun_"))
-params = {"DISTANCE": 300, "SEGMENTS": 30, "DISSOLVE": False}
-for i in range(N):
-    processing.run("native:randompointsinextent", {"EXTENT": "0,100000,0,100000 [EPSG:3857]", "POINTS_NUMBER": 60000,
-                   "TARGET_CRS": "EPSG:3857", "OUTPUT": str(tmp / f"in{i}.gpkg")})
 
-# normal run, one after another, as QGIS's own batch does
+def path_of(name, row):
+    return os.path.join(work_dir, name + str(row) + '.gpkg')
+
+
+def feature_rows(path):
+    # sorted (attributes without fid, geometry) of every feature: equal lists mean equal layers
+    layer = QgsVectorLayer(path, '', 'ogr')
+    assert layer.isValid(), path
+    rows = []
+    for feature in layer.getFeatures():
+        rows.append((str(feature.attributes()[1:]), feature.geometry().asWkb().data()))
+    rows.sort()
+    return rows
+
+
+def open_batch(alg_id, rows):
+    # build the batch dialog and fill its table
+    dialog = BatchAlgorithmDialog(registry.algorithmById(alg_id))
+    dialog.mainWidget().load_batch_file_3_40_version({'rows': rows})
+    dialog.parallelrun_cores.setValue(CORES)
+    return dialog
+
+
+# make the input layers, one per row
+for i in range(ROWS):
+    processing.run('native:randompointsinextent', {'EXTENT': '0,100000,0,100000 [EPSG:3857]',
+                   'POINTS_NUMBER': 60000, 'TARGET_CRS': 'EPSG:3857', 'OUTPUT': path_of('in', i)})
+
+# Test 1: normal run, one row after another, as QGIS's own batch does
 start = time.monotonic()
-for i in range(N):
-    processing.run("native:buffer", {**params, "INPUT": str(tmp / f"in{i}.gpkg"), "OUTPUT": str(tmp / f"seq{i}.gpkg")})
-serial = time.monotonic() - start
+for i in range(ROWS):
+    processing.run('native:buffer', {'INPUT': path_of('in', i), 'DISTANCE': 300, 'SEGMENTS': 30,
+                                     'OUTPUT': path_of('normal', i)})
+normal_seconds = time.monotonic() - start
 
-dlg = BatchAlgorithmDialog(QgsApplication.processingRegistry().algorithmById("native:buffer"))
-dlg.mainWidget().load_batch_file_3_40_version({"rows": [
-    {"PARAMETERS": {**params, "INPUT": str(tmp / f"in{i}.gpkg")}, "OUTPUTS": {"OUTPUT": str(tmp / f"par{i}.gpkg")}}
-    for i in range(N)]})
-dlg.parallelrun_cores.setValue(CORES)
+# the same rows through the batch dialog
+table = []
+for i in range(ROWS):
+    table.append({'PARAMETERS': {'INPUT': path_of('in', i), 'DISTANCE': 300, 'SEGMENTS': 30, 'DISSOLVE': False},
+                  'OUTPUTS': {'OUTPUT': path_of('parallel', i)}})
+dialog = open_batch('native:buffer', table)
+dialog.mainWidget().checkLoadLayersOnCompletion.setChecked(True)
 
 start = time.monotonic()
-dlg.runAlgorithm()
-assert parallel_batch._tasks, "no task was started"
-last, worst_gap = time.monotonic(), 0.0
+dialog.runAlgorithm()
+assert parallel_batch._tasks, 'no task was started'
+last = time.monotonic()
+worst_freeze = 0.0
 while parallel_batch._tasks:
     app.processEvents()
     now = time.monotonic()
-    worst_gap, last = max(worst_gap, now - last), now
+    if now - last > worst_freeze:
+        worst_freeze = now - last
+    last = now
     time.sleep(0.01)
-parallel = time.monotonic() - start
+parallel_seconds = time.monotonic() - start
 
+for i in range(ROWS):
+    assert feature_rows(path_of('parallel', i)) == feature_rows(path_of('normal', i)), 'row ' + str(i + 1) + ' differs'
+print('normal', format(normal_seconds, '.2f'), 's,', CORES, 'cores', format(parallel_seconds, '.2f'),
+      's, speedup', format(normal_seconds / parallel_seconds, '.2f'))
+print('longest freeze of the window:', format(worst_freeze * 1000, '.0f'), 'ms')
+assert worst_freeze < MAX_FREEZE_SECONDS, 'the QGIS window was blocked'
+loaded = len(QgsProject.instance().mapLayers())
+print('layers opened in the project:', loaded)
+assert loaded == ROWS, 'every result must be opened'
 
-def features(path):
-    layer = QgsVectorLayer(str(path), "", "ogr")
-    assert layer.isValid(), path
-    return sorted((f.attributes()[1:], f.geometry().asWkb().data()) for f in layer.getFeatures())
+# Test 2: @project_title exists only inside this QGIS, so a worker would find nothing
+QgsProject.instance().clear()
+QgsProject.instance().setTitle('my map')
+out_path = path_of('title', 0)
+table = [{'PARAMETERS': {'INPUT': path_of('in', 0), 'EXPRESSION': "@project_title = 'my map'"},
+          'OUTPUTS': {'OUTPUT': out_path}}]
+dialog = open_batch('native:extractbyexpression', table)
+dialog.runAlgorithm()
+assert not parallel_batch._tasks, 'the normal batch must do this row'
+start = time.monotonic()
+# the dialog closes and deletes itself when the batch is done
+while not sip.isdeleted(dialog) and not dialog.wasExecuted() and time.monotonic() - start < 30:
+    app.processEvents()
+    time.sleep(0.02)
+print('features found with @project_title:', len(feature_rows(out_path)))
+assert len(feature_rows(out_path)) == 60000
 
-
-for i in range(N):
-    assert features(tmp / f"par{i}.gpkg") == features(tmp / f"seq{i}.gpkg"), f"row {i} differs"
-
-print(f"normal {serial:.2f} s, parallel on {CORES} cores {parallel:.2f} s, speedup {serial / parallel:.2f}x")
-print(f"longest UI freeze while jobs ran: {worst_gap * 1000:.0f} ms")
-assert worst_gap < 0.5, "main thread was blocked"
 plugin.unload()
-print("phase 0 test passed")
+print('batch test passed', flush=True)
+os._exit(0)  # skip QGIS's slow shutdown in this offscreen test

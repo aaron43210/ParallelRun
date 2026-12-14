@@ -1,34 +1,67 @@
-# Is one native:clip faster when split into N fid ranges, clipped in N qgis_process workers and merged?
-# Run with tests/run_in_qgis.sh benchmarks/clip_split_speedup.py
-import json, os, subprocess, tempfile, time
-from concurrent.futures import ThreadPoolExecutor
+# Benchmark: one Clip run on a big layer, normal run compared with the plugin's split run
+# run with tests/run_in_qgis.sh -u benchmarks/clip_split_speedup.py
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
 from qgis.core import QgsApplication, QgsVectorLayer
-app = QgsApplication([], True); app.initQgis()
+
+app = QgsApplication([], True)
+app.initQgis()
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import processing
 from processing.core.Processing import Processing
+from processing.tools import dataobjects
+from parallelrun import split_run
+
+FEATURES = 300000
+EXTENT = '0,100000,0,100000 [EPSG:3857]'
+
 Processing.initialize()
-Q = os.path.join(QgsApplication.applicationDirPath(), 'qgis_process')
-if not os.path.isfile(Q): Q = '/Applications/QGIS-LTR.app/Contents/MacOS/qgis_process'
-d = tempfile.mkdtemp(); p = lambda n: os.path.join(d, n)
-E = '0,100000,0,100000 [EPSG:3857]'
-processing.run('native:randompointsinextent', {'EXTENT': E, 'POINTS_NUMBER': 300000, 'TARGET_CRS': 'EPSG:3857', 'OUTPUT': p('pts.gpkg')})
-processing.run('native:buffer', {'INPUT': p('pts.gpkg'), 'DISTANCE': 150, 'SEGMENTS': 8, 'OUTPUT': p('big.gpkg')})
-processing.run('native:randompointsinextent', {'EXTENT': E, 'POINTS_NUMBER': 300, 'TARGET_CRS': 'EPSG:3857', 'OUTPUT': p('ov_pts.gpkg')})
-processing.run('native:buffer', {'INPUT': p('ov_pts.gpkg'), 'DISTANCE': 3000, 'SEGMENTS': 30, 'OUTPUT': p('overlay.gpkg')})
-n = QgsVectorLayer(p('big.gpkg')).featureCount()
-t = time.monotonic(); processing.run('native:clip', {'INPUT': p('big.gpkg'), 'OVERLAY': p('overlay.gpkg'), 'OUTPUT': p('one.gpkg')}); normal = time.monotonic() - t
-print(f'{n} polygons, normal clip in QGIS: {normal:.2f} s', flush=True)
-def job(i, N):
-    a, b = i * n // N, (i + 1) * n // N
-    inp = {'inputs': {'INPUT': p('big.gpkg') + f'|layername=big|subset=fid > {a} AND fid <= {b}', 'OVERLAY': p('overlay.gpkg'), 'OUTPUT': p(f'part{N}_{i}.gpkg')}}
-    r = subprocess.run([Q, 'run', 'native:clip', '-'], input=json.dumps(inp), capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr[-500:]
-for N in (4, 8):
-    t = time.monotonic()
-    with ThreadPoolExecutor(N) as ex: list(ex.map(lambda i: job(i, N), range(N)))
-    parts = time.monotonic() - t
-    out = p(f'merged{N}.gpkg')
-    processing.run('native:mergevectorlayers', {'LAYERS': [p(f'part{N}_{i}.gpkg') for i in range(N)], 'OUTPUT': out})
-    total = time.monotonic() - t
-    rows = QgsVectorLayer(out).featureCount(), QgsVectorLayer(p('one.gpkg')).featureCount()
-    print(f'{N} cores: parts {parts:.2f} s, parts+merge {total:.2f} s, speedup {normal / total:.2f}x, rows {rows}', flush=True)
+work_dir = tempfile.mkdtemp(prefix='parallelrun_bench_')
+
+
+def path_of(name):
+    return os.path.join(work_dir, name + '.gpkg')
+
+
+def make_points(name, count):
+    processing.run('native:randompointsinextent', {'EXTENT': EXTENT, 'POINTS_NUMBER': count,
+                   'TARGET_CRS': 'EPSG:3857', 'OUTPUT': path_of(name)})
+
+
+# make the input
+make_points('points', FEATURES)
+processing.run('native:buffer', {'INPUT': path_of('points'), 'DISTANCE': 150, 'SEGMENTS': 8,
+                                 'OUTPUT': path_of('polygons')})
+make_points('overlay_points', 300)
+processing.run('native:buffer', {'INPUT': path_of('overlay_points'), 'DISTANCE': 3000, 'SEGMENTS': 30,
+                                 'OUTPUT': path_of('overlay')})
+parameters = {'INPUT': path_of('polygons'), 'OVERLAY': path_of('overlay')}
+
+# normal run
+parameters['OUTPUT'] = path_of('normal')
+start = time.monotonic()
+processing.run('native:clip', parameters, context=dataobjects.createContext())
+normal_seconds = time.monotonic() - start
+print('features:', FEATURES, ' normal run:', format(normal_seconds, '.2f'), 's')
+
+# split run, with the 1% sample and the merge counted in
+alg = QgsApplication.processingRegistry().algorithmById('native:clip')
+for cores in (4, 8):
+    parameters['OUTPUT'] = path_of('split' + str(cores))
+    start = time.monotonic()
+    plan, reason = split_run.make_plan(alg, parameters, dataobjects.createContext(), cores)
+    if plan is None:
+        print('cores:', cores, ' not split:', reason)
+        continue
+    split_run.run_plan('native:clip', plan)
+    seconds = time.monotonic() - start
+    same = (QgsVectorLayer(path_of('split' + str(cores))).featureCount()
+            == QgsVectorLayer(path_of('normal')).featureCount())
+    print('cores:', cores, ' time:', format(seconds, '.2f'), 's  speedup:',
+          format(normal_seconds / seconds, '.2f'), ' same feature count:', same)
+os._exit(0)

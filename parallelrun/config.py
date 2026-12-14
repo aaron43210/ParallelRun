@@ -1,4 +1,7 @@
-# Parallel Anything settings (constants used by every module)
+# Parallel Anything settings
+#
+# nothing here describes one machine: start-up time and speed are measured on each computer
+# (calibration.py). these are only choices about how careful the plugin is.
 import os
 
 # saved core count in the QGIS settings
@@ -7,28 +10,18 @@ SETTING_CORES = 'parallelrun/cores'
 # name used in the message bar and the log panel
 TAG = 'Parallel Anything'
 
-# highest core count offered, and the default (gains stop growing above 8 in our tests)
+# every core this computer has; the field starts at all of them
 MAX_CORES = os.cpu_count() or 1
-DEFAULT_CORES = min(MAX_CORES, 8)
+DEFAULT_CORES = MAX_CORES
 
-# a layer smaller than this is never split: no tool gained below it in the benchmarks
-MIN_SPLIT_FEATURES = 20000
-
-# the 1% sample used to estimate the normal run time
+# the speed check runs the tool on 1% of the layer, but on at least this many features,
+# so the fixed cost of one small run does not make a tiny layer look slow
 SAMPLE_FRACTION = 0.01
+SAMPLE_MIN_FEATURES = 2000
+SAMPLE_MAX_FEATURES = 20000  # the sample runs in the QGIS window, so never let it run long
 
-# measured on an M4 Pro with QGIS 3.44 (see benchmarks/)
-WORKER_START_SECONDS = 0.8        # start one qgis_process and open the input part
-PARALLEL_EFFICIENCY = 0.75        # N workers run about 0.75 * N times faster, not N times
-MERGE_SECONDS_PER_VERTEX = 4e-6 / 33   # VRT-union merge: about 4 microseconds per 33-vertex polygon
-SAMPLE_OVERESTIMATE = 1.2         # the 1% sample times 100 reads about 1.2 times too high
-MIN_GAIN = 1.2                    # split only when it should be at least 1.2 times faster
+# split only when the prediction says at least this many times faster (a safety margin)
+MIN_GAIN = 1.2
 
-# providers whose algorithms read a '|subset=' source correctly (gdal, grass and pdal do not)
-SAFE_PROVIDERS = ('native', 'qgis', '3d')
-
-# providers written in C++, which can start without Python (half the start-up time)
-NO_PYTHON_PROVIDERS = ('native', '3d')
-
-# GDAL algorithms that use N threads through '-multi -wo NUM_THREADS=N' (4 times faster on 8 cores)
-GDAL_WARP_ALGORITHMS = ('gdal:warpreproject', 'gdal:cliprasterbymasklayer')
+# share of the free memory the workers may fill; the rest stays for QGIS and the system
+MEMORY_SHARE = 0.8

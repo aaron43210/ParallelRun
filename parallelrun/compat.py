@@ -28,14 +28,42 @@ def is_expression_property(value):
     return value.propertyType() == QgsProperty.ExpressionBasedProperty
 
 
-def source_path(layer):
-    """File path of an ogr layer, without '|layername=...' and other options."""
+def source_parts(layer):
+    """(file path, layer name or '', layer number or '') of an ogr layer, without the '|...' options."""
     try:
         from qgis.core import QgsProviderRegistry
-        return QgsProviderRegistry.instance().decodeUri('ogr', layer.source()).get('path', '')
+        parts = QgsProviderRegistry.instance().decodeUri('ogr', layer.source())
+        layer_id = parts.get('layerId')
+        return parts.get('path', ''), parts.get('layerName') or '', '' if layer_id is None else str(layer_id)
     except (ImportError, AttributeError):
-        # decodeUri is 3.10+, so cut the options off by hand
-        return layer.source().split('|')[0]
+        # decodeUri is 3.10+, so read the options by hand
+        pieces = layer.source().split('|')
+        layer_name = ''
+        layer_id = ''
+        for piece in pieces[1:]:
+            if piece.startswith('layername='):
+                layer_name = piece[len('layername='):]
+            elif piece.startswith('layerid='):
+                layer_id = piece[len('layerid='):]
+        return pieces[0], layer_name, layer_id
+
+
+def no_geometry_flag():
+    """The 'skip geometry' request flag (moved to Qgis.FeatureRequestFlag in newer QGIS)."""
+    from qgis.core import QgsFeatureRequest
+    flag_enum = getattr(Qgis, 'FeatureRequestFlag', None)
+    if flag_enum is not None and hasattr(flag_enum, 'NoGeometry'):
+        return flag_enum.NoGeometry
+    return QgsFeatureRequest.NoGeometry
+
+
+def checks_geometry(context):
+    """True when the user's settings say invalid geometries must be skipped or stop the run."""
+    from qgis.core import QgsFeatureRequest
+    no_check = getattr(QgsFeatureRequest, 'GeometryNoCheck', None)
+    if no_check is None:  # the enum moved to Qgis in newer versions
+        no_check = Qgis.InvalidGeometryCheck.NoCheck
+    return context.invalidGeometryCheck() != no_check
 
 
 def has_methods(cls, names):
