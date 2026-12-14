@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from qgis.core import (
+    Qgis,
     QgsApplication,
     QgsCoordinateReferenceSystem,
     QgsFeature,
@@ -42,6 +43,14 @@ from processing.core.ProcessingConfig import ProcessingConfig
 import parallelrun
 from parallelrun import calibration, compat, rules, single_dialog, split_run, workers
 
+
+def print_plugin_log(message, tag, level):
+    # show what the plugin writes to its log panel, so a failed test explains itself
+    if tag == 'Parallel Anything':
+        print('  log:', message, flush=True)
+
+
+QgsApplication.messageLog().messageReceived[str, str, Qgis.MessageLevel].connect(print_plugin_log)
 Processing.initialize()
 AlgorithmDialog = compat.normal_dialog_class()
 original_init = AlgorithmDialog.__init__

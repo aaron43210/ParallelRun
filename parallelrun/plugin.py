@@ -1,7 +1,12 @@
 # plugin start and stop: adds the Cores fields when QGIS loads the plugin, removes them on unload
 from qgis.core import QgsApplication, QgsTask
 
+from qgis.PyQt import sip
+
 from . import compat, config
+
+# longest wait for the background measuring to end when the plugin is switched off (milliseconds)
+STOP_WAIT_MS = 10000
 
 # methods our dialog code calls on QGIS's own dialogs; if one is missing we leave that dialog alone
 NORMAL_DIALOG_METHODS = ('runAlgorithm', 'createFeedback', 'applyContextOverrides', 'mainWidget',
@@ -61,3 +66,8 @@ class ParallelRunPlugin:
         for hook in self.hooks:
             hook.uninstall()
         self.hooks = []
+        # QGIS can crash on exit when Python ends while our task still runs, so let it finish first.
+        # a finished task is deleted by QGIS, so check that it is still there
+        if self.warm_up_task is not None and not sip.isdeleted(self.warm_up_task):
+            self.warm_up_task.waitForFinished(STOP_WAIT_MS)
+        self.warm_up_task = None

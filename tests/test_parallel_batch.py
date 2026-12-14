@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from qgis.core import QgsApplication, QgsProject, QgsVectorLayer
+from qgis.core import Qgis, QgsApplication, QgsProject, QgsVectorLayer
 from qgis.PyQt import sip
 
 app = QgsApplication([], True)
@@ -28,6 +28,14 @@ ROWS = 8
 CORES = 8
 MAX_FREEZE_SECONDS = 0.5  # longer than this and the user feels it
 
+
+def print_plugin_log(message, tag, level):
+    # show what the plugin writes to its log panel, so a failed test explains itself
+    if tag == 'Parallel Anything':
+        print('  log:', message, flush=True)
+
+
+QgsApplication.messageLog().messageReceived[str, str, Qgis.MessageLevel].connect(print_plugin_log)
 Processing.initialize()
 iface = MagicMock()
 iface.mainWindow.return_value = None
