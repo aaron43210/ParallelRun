@@ -135,13 +135,33 @@ def is_python_tool(alg_id):
     return False
 
 
+# options that make a C++ tool start faster. older QGIS does not know all of them (3.34 stops
+# with an error at --skip-loading-plugins), so the plugin reads the help text first
+FAST_OPTIONS = ('--no-python', '--skip-loading-plugins')
+
+_known_options = {}  # remembered after the first look: {program path: list of options}
+
+
+def fast_options(exe):
+    """The FAST_OPTIONS that this qgis_process knows."""
+    if exe not in _known_options:
+        help_text = subprocess.run([exe, '--help'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   encoding='utf-8', errors='replace', env=worker_env(),
+                                   **no_window_flags()).stdout
+        known = []
+        for option in FAST_OPTIONS:
+            if option in help_text:
+                known.append(option)
+        _known_options[exe] = known
+    return _known_options[exe]
+
+
 def command_for(exe, alg_id):
     """Build the qgis_process command line for one algorithm."""
     command = [exe]
     # tools written in C++ start without Python and plugins (about half the start-up time)
     if not is_python_tool(alg_id):
-        command.append('--no-python')
-        command.append('--skip-loading-plugins')
+        command.extend(fast_options(exe))
     command.extend(['run', alg_id, '-'])
     return command
 

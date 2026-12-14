@@ -333,6 +333,8 @@ start_seconds = calibration.worker_start_seconds('native:buffer')
 print('measured worker start-up:', format(start_seconds, '.2f'), 's')
 assert 0 < start_seconds < 30
 print('qgis_process found at:', workers.qgis_process_path())
+print('fast start options of this QGIS:', workers.fast_options(workers.qgis_process_path()))
+assert '--no-python' in workers.fast_options(workers.qgis_process_path())
 assert not workers.is_python_tool('native:buffer'), 'C++ tool should start without Python'
 assert workers.is_python_tool('qgis:linestopolygons'), 'Python tool needs Python'
 gdal_tools = []

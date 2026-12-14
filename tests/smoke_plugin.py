@@ -1,5 +1,6 @@
 # Test: the menu entry and the batch dialog field install, work and uninstall
 # run with tests/run_in_qgis.sh tests/smoke_plugin.py
+import os
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -56,4 +57,7 @@ old_iface.messageBar().pushMessage.assert_called_once()
 assert BatchAlgorithmDialog.runAlgorithm is original_run
 assert not hasattr(AlgorithmDialog.__init__, '__module__') or 'parallelrun' not in AlgorithmDialog.__init__.__module__
 old_plugin.unload()
-print('smoke test passed')
+print('smoke test passed', flush=True)
+# plain QGIS 3.24, 4.2 and 4.4 crash when Python ends after a batch dialog was open, also without
+# this plugin, so skip QGIS's shutdown
+os._exit(0)
