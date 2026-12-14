@@ -155,6 +155,21 @@ assert dialog.results().get('OUTPUT') == split_out, 'the split path ran and fini
 assert feature_rows(split_out) == feature_rows(normal_out), 'split output differs from normal output'
 print('split output equals normal output:', len(feature_rows(split_out)), 'features')
 
+# the same with both layers open in the project: then the dialog passes layer ids, not paths
+big_layer = QgsVectorLayer(big, 'big', 'ogr')
+overlay_in_project = QgsVectorLayer(overlay, 'overlay in project', 'ogr')
+QgsProject.instance().addMapLayers([big_layer, overlay_in_project])
+ids_out = os.path.join(work_dir, 'split_ids.gpkg')
+plan, reason = split_run.make_plan(registry.algorithmById('native:intersection'),
+                                   {'INPUT': big_layer.id(), 'OVERLAY': overlay_in_project.id(), 'OUTPUT': ids_out},
+                                   dialog.processingContext(), os.cpu_count())
+print('plan with layers of the project:', reason)
+assert 'times' in reason, 'the sample must find the layers: ' + reason
+if plan is not None:  # a computer with few cores may gain too little
+    split_run.run_plan('native:intersection', plan)
+    assert feature_rows(ids_out) == feature_rows(normal_out), 'split output differs with project layers'
+QgsProject.instance().removeMapLayers([big_layer.id(), overlay_in_project.id()])
+
 # Test 4: a small layer is not split
 small = make_polygons('small', 500, 150)
 small_out = os.path.join(work_dir, 'small_out.gpkg')

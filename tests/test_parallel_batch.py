@@ -3,6 +3,7 @@
 #   Test 1: 8 Buffer rows on 8 cores give the same features as a normal run, QGIS stays usable
 #           while they run, and "Load layers on completion" opens every result
 #   Test 2: a row that needs the project runs the normal QGIS way
+import faulthandler
 import os
 import sys
 import tempfile
@@ -101,7 +102,9 @@ assert parallel_batch._tasks, 'no task was started'
 last = time.monotonic()
 worst_freeze = 0.0
 while parallel_batch._tasks:
+    faulthandler.dump_traceback_later(MAX_FREEZE_SECONDS)  # prints where the window stands still
     app.processEvents()
+    faulthandler.cancel_dump_traceback_later()
     now = time.monotonic()
     if now - last > worst_freeze:
         worst_freeze = now - last

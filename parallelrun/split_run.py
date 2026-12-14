@@ -336,6 +336,8 @@ def _run_sample(alg, parameters, context, subset_layer, subset, outputs):
 
     sample_parameters = _parameters_for(alg, parameters, subset_layer, subset, outputs)
     sample_context = QgsProcessingContext()
+    # the dialog names layers of the open project by their id, and only the project can find those
+    sample_context.setProject(QgsProject.instance())
     sample_context.setInvalidGeometryCheck(context.invalidGeometryCheck())
     start = time.monotonic()
     results = processing.run(alg.id(), sample_parameters, context=sample_context)
