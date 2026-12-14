@@ -123,6 +123,20 @@ def system_text_is_utf8():
     return locale.getpreferredencoding(False).lower().replace('-', '') == 'utf8'
 
 
+def flush_to_disk(path):
+    """Wait until a result file is really on the disk. call it in a background task only.
+    old QGIS (3.24, 3.28) changes a GeoPackage to WAL mode when it opens it, and that waits for
+    everything not yet written. without this, the QGIS window would do that waiting."""
+    if not os.path.isfile(path):
+        return  # a folder, or an output the tool did not write
+    try:
+        # 'with' closes the file automatically; 'rb+' because Windows flushes only writable files
+        with open(path, 'rb+') as result_file:
+            os.fsync(result_file.fileno())
+    except OSError:
+        pass  # read-only or locked: the file is complete, opening it just takes longer
+
+
 def is_python_tool(alg_id):
     """True when the tool or its provider is written in Python (it then needs Python in the worker)."""
     alg = QgsApplication.processingRegistry().algorithmById(alg_id)

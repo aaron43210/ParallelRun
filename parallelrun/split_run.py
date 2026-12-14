@@ -642,6 +642,7 @@ def run_plan(alg_id, plan, is_canceled=None, on_progress=None):
         start = time.monotonic()
         for name in plan.outputs:
             merge_parts(plan.parts[name], plan.outputs[name])
+            workers.flush_to_disk(plan.outputs[name])
         plan.merge_seconds = time.monotonic() - start
         return combine_results(plan, part_results)
     finally:

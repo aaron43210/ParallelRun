@@ -2,7 +2,7 @@
 
 A QGIS plugin that runs Processing tools faster on the number of CPU cores you choose. After you install it, a **Cores** field shows up in the dialog of every tool that can use it, and in every batch dialog. Pure Python, nothing else to download.
 
-**Status:** experimental. Works on QGIS 3.24 to 4.x (tested on 3.44, macOS). On QGIS 3.0 to 3.23 it loads but adds nothing, because those versions cannot run a tool in a separate process.
+**Status:** experimental. Works on QGIS 3.24 and newer, including QGIS 4. On QGIS 3.0 to 3.23 it loads but adds nothing, because those versions cannot run a tool in a separate process. Every push is tested on Linux (QGIS 3.22, 3.24, 3.28, 3.34, 3.40, 3.44, 4.0, 4.2, 4.4) and on Windows (current LTR). macOS is tested by hand on 3.44.
 
 | Folder | Contents |
 |---|---|
@@ -77,3 +77,11 @@ Batch runs gain the most. A single run gains when the tool works hard on each fe
 | `test_single_dialog.py` | normal dialog, split results equal normal results, every "runs normally" case |
 | `test_parallel_batch.py` | batch results, QGIS stays usable |
 | `test_cancel.py` | Cancel stops every worker |
+
+## Make a release
+
+1. Set the new `version=` in `parallelrun/metadata.txt` and commit it.
+2. `git tag v<version>` and `git push origin v<version>`. GitHub runs every check again and puts `parallel_anything.zip` on the releases page.
+3. Upload that zip at [plugins.qgis.org](https://plugins.qgis.org/plugins/add/).
+
+To build the zip on your own computer, run `./build_zip.sh`.

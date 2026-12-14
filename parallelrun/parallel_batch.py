@@ -203,6 +203,7 @@ def _patched_run(self):
         results = workers.run_jobs(alg_id, jobs, fitting, task.isCanceled, task.setProgress)
         for path in used_outputs:
             split_run.fix_cpg(path)
+            workers.flush_to_disk(path)
         return results
 
     # Step 4: back on the QGIS window thread
