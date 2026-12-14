@@ -217,7 +217,8 @@ def _patched_run(self):
         return _run_normally(self, reason)
 
     # Step 4: run in the background; the dialog shows progress and log as in a normal run
-    self.algorithmAboutToRun.emit(context)
+    if hasattr(self, 'algorithmAboutToRun'):  # older QGIS (3.34) does not have this signal
+        self.algorithmAboutToRun.emit(context)
     load = layers_to_load(alg, parameters)
     self.blockControlsWhileRunning()
     self._is_running = True  # QGIS 4.2 and newer ask before closing a window that still runs
