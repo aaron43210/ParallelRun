@@ -22,8 +22,10 @@ jobs:
       - run: pip install bandit detect-secrets flake8
       - name: Code style
         run: flake8 --max-line-length 120 --extend-ignore E402 parallelrun tests benchmarks
+      # B404 and B603 flag every use of subprocess. the plugin must start qgis_process, and every call
+      # passes a list of arguments without a shell, so these two are skipped (on the QGIS site too)
       - name: Security scan (every level, the QGIS site blocks on low ones too)
-        run: bandit -r parallelrun
+        run: bandit -r parallelrun --skip B404,B603
       - name: Look for secrets
         run: git ls-files -z parallelrun | xargs -0 detect-secrets-hook
 
