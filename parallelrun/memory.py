@@ -34,7 +34,8 @@ def _free_linux():
 
 
 def _free_mac():
-    output = subprocess.run(['/usr/bin/vm_stat'], capture_output=True, text=True, check=True).stdout
+    # fixed command, nothing from the user in it
+    output = subprocess.run(['/usr/bin/vm_stat'], capture_output=True, text=True, check=True).stdout  # nosec B603
     lines = output.splitlines()
     # first line says the page size, for example "(page size of 16384 bytes)"
     page_size = 4096

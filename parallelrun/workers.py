@@ -1,4 +1,8 @@
 # worker processes: run one Processing job in its own qgis_process, or many jobs N at a time
+#
+# 'nosec B603' in this plugin: Bandit flags every subprocess call with B603, also the safe ones.
+# the arguments here are only fixed options, tool ids and process numbers, passed as a list without
+# shell=True. what the user types in a dialog goes to the worker as JSON, never on the command line.
 import json
 import locale
 import os
@@ -75,7 +79,7 @@ def stop_process(process, force=False):
         # ending only the .bat would leave the real worker running. the full path makes sure
         # it is the taskkill of Windows, not another program with the same name
         taskkill = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'taskkill.exe')
-        subprocess.run([taskkill, '/T', '/F', '/PID', str(process.pid)], capture_output=True,
+        subprocess.run([taskkill, '/T', '/F', '/PID', str(process.pid)], capture_output=True,  # nosec B603
                        **no_window_flags())
     else:
         try:
@@ -164,9 +168,9 @@ _known_options = {}  # remembered after the first look: {program path: list of o
 def fast_options(exe):
     """The FAST_OPTIONS that this qgis_process knows."""
     if exe not in _known_options:
-        help_text = subprocess.run([exe, '--help'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                   encoding='utf-8', errors='replace', env=worker_env(),
-                                   **no_window_flags()).stdout
+        help_text = subprocess.run([exe, '--help'], stdout=subprocess.PIPE,  # nosec B603
+                                   stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
+                                   env=worker_env(), **no_window_flags()).stdout
         known = []
         for option in FAST_OPTIONS:
             if option in help_text:
@@ -215,9 +219,9 @@ def _run_job_now(exe, alg_id, job, env, is_canceled):
     # start the worker, send the job as JSON, and wait for it to end
     start = time.monotonic()
     # utf-8 both ways: file names with accents would break with the Windows default code page
-    process = subprocess.Popen(command_for(exe, alg_id), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
-                               env=env, **no_window_flags())
+    process = subprocess.Popen(command_for(exe, alg_id), stdin=subprocess.PIPE,  # nosec B603
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               encoding='utf-8', errors='replace', env=env, **no_window_flags())
     stdin_text = json.dumps(job)
 
     # wait for the worker, checking for Cancel between waits

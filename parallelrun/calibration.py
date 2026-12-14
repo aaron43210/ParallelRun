@@ -51,7 +51,7 @@ def _measure(alg_id):
     known = False
     for attempt in range(2):
         start = time.monotonic()
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,  # nosec B603
                                    env=workers.worker_env(), **workers.no_window_flags())
         process.communicate()
         seconds = time.monotonic() - start
@@ -100,7 +100,7 @@ def worker_knows_tool(alg_id):
         return True  # C++ tools are always there
     if alg_id not in _worker_knows:
         exe = workers.qgis_process_path()
-        process = subprocess.run(workers.help_command(exe, alg_id), capture_output=True,
+        process = subprocess.run(workers.help_command(exe, alg_id), capture_output=True,  # nosec B603
                                  env=workers.worker_env(), **workers.no_window_flags())
         _worker_knows[alg_id] = process.returncode == 0
     return _worker_knows[alg_id]
