@@ -135,7 +135,17 @@ single_dialog.add_gdal_threads(parameters, 8)
 print('GDAL parameters:', parameters)
 assert parameters == {'EXTRA': '-wo NUM_THREADS=8 -r near', 'MULTITHREADING': True}
 
+# the plugin splits only when it expects a gain, and a busy computer can change that guess. tests
+# that check the split result use this instead, so they always split
+real_gain = split_run.split_gain
+
+
+def always_gain(start_seconds, fixed_seconds, feature_seconds, output_vertices, cores):
+    return 99.0
+
+
 # Test 3: large Intersection, normal vs 8 cores
+split_run.split_gain = always_gain
 ProcessingConfig.setSettingValue(ProcessingConfig.KEEP_DIALOG_OPEN, True)
 big = make_polygons('big', 60000, 150)
 overlay = make_polygons('overlay', 300, 3000)
@@ -171,6 +181,8 @@ if plan is not None:  # a computer with few cores may gain too little
     assert feature_rows(ids_out) == feature_rows(normal_out), 'split output differs with project layers'
 QgsProject.instance().removeMapLayers([big_layer.id(), overlay_in_project.id()])
 
+split_run.split_gain = real_gain
+
 # Test 4: a small layer is not split
 small = make_polygons('small', 500, 150)
 small_out = os.path.join(work_dir, 'small_out.gpkg')
@@ -183,13 +195,6 @@ print('small layer plan:', plan, '| reason:', reason)
 assert plan is None
 
 # Test 5: other formats. force the split, since these layers are too small to gain
-real_gain = split_run.split_gain
-
-
-def always_gain(start_seconds, fixed_seconds, feature_seconds, output_vertices, cores):
-    return 99.0
-
-
 split_run.split_gain = always_gain
 buffer_alg = registry.algorithmById('native:buffer')
 formats = ['.geojson']  # GeoJSON must use GDAL's FID, not its 'id' field
