@@ -14,7 +14,6 @@ import shutil
 import tempfile
 
 from processing.gui.BatchAlgorithmDialog import BatchAlgorithmDialog
-from processing.gui.Postprocessing import handleAlgorithmResults
 from processing.tools import dataobjects
 from qgis.core import (
     QgsApplication,
@@ -110,7 +109,7 @@ def _load_layers(alg, loads, results):
         if results[row] is not None and results[row][0] and loads[row]:
             context = dataobjects.createContext(feedback)
             single_dialog.add_layers_to_load(context, loads[row], results[row][1])
-            handleAlgorithmResults(alg, context, feedback, results[row][1])
+            compat.handle_results(alg, context, feedback, results[row][1])
 
 
 def _patched_run(self):
@@ -133,8 +132,7 @@ def _patched_run(self):
     check_sources = []
     used_outputs = {}
     for row in range(panel.batchRowCount()):
-        parameters, ok = panel.parametersForRow(row=row, context=context, destinationProject=project,
-                                                warnOnInvalid=True)
+        parameters, ok = compat.row_parameters(panel, row, context, project)
         if not ok:
             continue
         row_name = 'Row ' + str(row + 2)

@@ -1,8 +1,8 @@
 # Cores field in the normal (single-run) dialog of every tool that can use it
 #
-# QGIS builds AlgorithmDialog by name in many places (toolbox, locator, menus, history,
-# model designer, GDAL dialogs), so we patch two methods on the class itself and put the
-# original methods back on unload.
+# QGIS builds its dialog class (AlgorithmDialog, or AlgorithmWidget since 4.2) by name in many
+# places (toolbox, locator, menus, history, model designer), so we patch two methods on the class
+# itself and put the original methods back on unload.
 #
 # algorithm, when Run is pressed
 #   Step 1: Cores is 1, or the tool cannot use cores: run the normal QGIS way.
@@ -15,8 +15,6 @@ import html
 import json
 
 from processing.core.ProcessingConfig import ProcessingConfig
-from processing.gui.AlgorithmDialog import AlgorithmDialog
-from processing.gui.AlgorithmDialogBase import AlgorithmDialogBase
 from processing.tools import dataobjects
 from qgis.core import (
     QgsApplication,
@@ -35,6 +33,8 @@ from qgis.PyQt.QtWidgets import QLabel, QLayout, QMessageBox, QSpinBox
 
 from . import calibration, compat, config, rules, split_run, workers
 
+AlgorithmDialog = compat.normal_dialog_class()
+
 # the original methods, kept so uninstall() can put them back
 _original = {}
 
@@ -45,7 +45,7 @@ _tasks = []
 def _patched_init(self, *args, **kwargs):
     _original['__init__'](self, *args, **kwargs)
     # in-place mode edits the layer in memory: nothing to split
-    if getattr(self, 'in_place', False) or not rules.can_use_cores(self.algorithm()):
+    if compat.is_in_place(self) or not rules.can_use_cores(self.algorithm()):
         return
 
     spin = QSpinBox()
@@ -78,33 +78,52 @@ def add_gdal_threads(parameters, cores):
         parameters['EXTRA'] = ('-wo NUM_THREADS=' + str(cores) + ' ' + extra).strip()
 
 
+def _with_threads(original_create, cores):
+    # the same function, but its answer has the thread options added
+    def create(*args, **kwargs):
+        answer = original_create(*args, **kwargs)
+        if isinstance(answer, tuple):
+            add_gdal_threads(answer[0], cores)  # QGIS 4.4 gives (parameters, problems)
+        else:
+            add_gdal_threads(answer, cores)
+        return answer
+    return create
+
+
 def _run_gdal_with_threads(self, cores):
     # the original run reads the values from the panel, so add the threads on the way out
     panel = self.mainWidget()
-    original_create = panel.createProcessingParameters
-
-    def create_with_threads(*args, **kwargs):
-        parameters = original_create(*args, **kwargs)
-        add_gdal_threads(parameters, cores)
-        return parameters
-
-    panel.createProcessingParameters = create_with_threads
+    changed = []
+    for name in ('createProcessingParameters', 'createAndValidateParameters'):
+        if hasattr(panel, name):
+            setattr(panel, name, _with_threads(getattr(panel, name), cores))
+            changed.append(name)
     try:
         _original['runAlgorithm'](self)
     finally:
-        del panel.createProcessingParameters  # back to the class method
+        for name in changed:
+            delattr(panel, name)  # back to the class method
 
 
 def _read_parameters(self):
-    # same opening as AlgorithmDialog.runAlgorithm; returns None when a value is invalid
-    try:
-        parameters = self.mainWidget().createProcessingParameters()
-    except AlgorithmDialogBase.InvalidParameterValue as error:
-        self.flag_invalid_parameter_value(error.parameter.description(), error.widget)
-        return None
-    except AlgorithmDialogBase.InvalidOutputExtension as error:
-        self.flag_invalid_output_extension(error.message, error.widget)
-        return None
+    # same opening as QGIS's own runAlgorithm; returns None when a value is invalid
+    panel = self.mainWidget()
+    if hasattr(panel, 'createAndValidateParameters'):  # QGIS 4.4 and newer
+        from qgis.gui import QgsProcessingParametersGenerator
+        parameters, problems = panel.createAndValidateParameters(QgsProcessingParametersGenerator.Flags())
+        if not self.handleValidationResults(problems):
+            return None
+    else:
+        try:
+            parameters = panel.createProcessingParameters()
+        except Exception as error:  # the two error classes live in other files in each QGIS
+            if hasattr(error, 'parameter'):
+                self.flag_invalid_parameter_value(error.parameter.description(), error.widget)
+            elif hasattr(error, 'message'):
+                self.flag_invalid_output_extension(error.message, error.widget)
+            else:
+                raise
+            return None
     ok, message = self.algorithm().checkParameterValues(parameters, self.context)
     if not ok:
         QMessageBox.warning(self, self.tr('Unable to execute algorithm'), message)
@@ -201,6 +220,7 @@ def _patched_run(self):
     self.algorithmAboutToRun.emit(context)
     load = layers_to_load(alg, parameters)
     self.blockControlsWhileRunning()
+    self._is_running = True  # QGIS 4.2 and newer ask before closing a window that still runs
     compat.call_if_present(self, 'setExecutedAnyResult', True)
     self.clearProgress()
     compat.call_if_present(feedback, 'pushVersionInfo', alg.provider())
@@ -242,6 +262,7 @@ def _patched_run(self):
         spin.setEnabled(True)
         if exception is not None and not cancelled:
             # a worker had trouble: the normal run gives the right result, or QGIS's own error
+            self._is_running = False
             self.resetGui()
             _run_normally(self, str(exception))
             return

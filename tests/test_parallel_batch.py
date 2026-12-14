@@ -16,6 +16,7 @@ from qgis.PyQt import sip
 app = QgsApplication([], True)
 app.initQgis()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.append(str(Path(QgsApplication.pkgDataPath()) / 'python' / 'plugins'))  # for 'processing'
 
 import processing
 from processing.core.Processing import Processing
@@ -52,9 +53,16 @@ def feature_rows(path):
 
 
 def open_batch(alg_id, rows):
-    # build the batch dialog and fill its table
+    # build the batch dialog and fill its table, cell by cell so it works on every QGIS
     dialog = BatchAlgorithmDialog(registry.algorithmById(alg_id))
-    dialog.mainWidget().load_batch_file_3_40_version({'rows': rows})
+    panel = dialog.mainWidget()
+    panel.clear()
+    for row in range(len(rows)):
+        panel.addRow()
+        for name, value in rows[row]['PARAMETERS'].items():
+            panel.wrappers[row][panel.parameter_to_column[name]].setParameterValue(value, dialog.processingContext())
+        for name, value in rows[row]['OUTPUTS'].items():
+            panel.tblParameters.cellWidget(row + 1, panel.parameter_to_column[name]).setValue(value)
     dialog.parallelrun_cores.setValue(CORES)
     return dialog
 

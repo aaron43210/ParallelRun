@@ -29,20 +29,21 @@ from qgis.core import (
     QgsProject,
     QgsVectorLayer,
 )
-from qgis.PyQt.QtCore import QMetaType
+from qgis.PyQt.QtCore import QVariant
 
 app = QgsApplication([], True)
 app.initQgis()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.append(str(Path(QgsApplication.pkgDataPath()) / 'python' / 'plugins'))  # for 'processing'
 
 import processing
 from processing.core.Processing import Processing
 from processing.core.ProcessingConfig import ProcessingConfig
-from processing.gui.AlgorithmDialog import AlgorithmDialog
 import parallelrun
-from parallelrun import calibration, rules, single_dialog, split_run, workers
+from parallelrun import calibration, compat, rules, single_dialog, split_run, workers
 
 Processing.initialize()
+AlgorithmDialog = compat.normal_dialog_class()
 original_init = AlgorithmDialog.__init__
 original_run = AlgorithmDialog.runAlgorithm
 iface = MagicMock()
@@ -166,7 +167,10 @@ def always_gain(start_seconds, fixed_seconds, feature_seconds, output_vertices, 
 
 split_run.split_gain = always_gain
 buffer_alg = registry.algorithmById('native:buffer')
-for extension in ('.shp', '.geojson'):  # GeoJSON must use GDAL's FID, not its 'id' field
+formats = ['.geojson']  # GeoJSON must use GDAL's FID, not its 'id' field
+if workers.system_text_is_utf8():
+    formats.append('.shp')  # elsewhere (Windows) a Shapefile output runs the normal way
+for extension in formats:
     source = os.path.join(work_dir, 'format_in' + extension)
     processing.run('native:savefeatures', {'INPUT': small, 'OUTPUT': source})
     normal_path = os.path.join(work_dir, 'format_normal' + extension)
@@ -239,7 +243,7 @@ buffer_parameters = {'INPUT': small_layer.id(), 'DISTANCE': 5, 'OUTPUT': out}
 plan, reason = split_run.make_plan(buffer_alg, buffer_parameters, context, 4)
 assert plan is not None, 'an unchanged project layer is fine: ' + reason
 shutil.rmtree(plan.work_dir)
-virtual_index = small_layer.addExpressionField('7', QgsField('seven', QMetaType.Type.Int))
+virtual_index = small_layer.addExpressionField('7', QgsField('seven', QVariant.Int))
 assert 'virtual' in why_not_split('native:buffer', buffer_parameters)
 small_layer.removeExpressionField(virtual_index)
 small_layer.setCrs(QgsCoordinateReferenceSystem('EPSG:32643'))
@@ -247,7 +251,7 @@ assert 'CRS' in why_not_split('native:buffer', buffer_parameters)
 QgsProject.instance().removeMapLayer(small_layer.id())  # a path input would find this changed layer too
 
 each_feature = QgsProcessingFeatureSourceDefinition(small)
-each_feature.flags = QgsProcessingFeatureSourceDefinition.Flag.FlagCreateIndividualOutputPerInputFeature
+each_feature.flags = QgsProcessingFeatureSourceDefinition.FlagCreateIndividualOutputPerInputFeature
 assert 'iterate' in why_not_split('native:buffer', {'INPUT': each_feature, 'DISTANCE': 5, 'OUTPUT': out})
 assert 'replace an input' in why_not_split('native:buffer', {'INPUT': small, 'DISTANCE': 5, 'OUTPUT': small})
 
@@ -298,14 +302,20 @@ assert len(feature_rows(rescue_out)) == 500
 accents = os.path.join(work_dir, 'accents.shp')
 processing.run('native:fieldcalculator', {'INPUT': small, 'FIELD_NAME': 'town', 'FIELD_TYPE': 2,
                'FIELD_LENGTH': 20, 'FORMULA': "'Málaga'", 'OUTPUT': accents})
-for attempt in range(2):
-    accents_out = os.path.join(work_dir, 'accents_out.shp')
-    plan, reason = split_run.make_plan(buffer_alg, {'INPUT': accents, 'DISTANCE': 5, 'OUTPUT': accents_out}, context, 4)
-    split_run.run_plan('native:buffer', plan)
-accents_layer = QgsVectorLayer(accents_out, '', 'ogr')
-towns = accents_layer.uniqueValues(accents_layer.fields().indexFromName('town'))
-print('town names after the split:', towns)
-assert towns == {'Málaga'}
+if workers.system_text_is_utf8():
+    for attempt in range(2):
+        accents_out = os.path.join(work_dir, 'accents_out.shp')
+        plan, reason = split_run.make_plan(buffer_alg, {'INPUT': accents, 'DISTANCE': 5, 'OUTPUT': accents_out},
+                                           context, 4)
+        split_run.run_plan('native:buffer', plan)
+    accents_layer = QgsVectorLayer(accents_out, '', 'ogr')
+    towns = accents_layer.uniqueValues(accents_layer.fields().indexFromName('town'))
+    print('town names after the split:', towns)
+    assert towns == {'Málaga'}
+else:
+    reason = why_not_split('native:buffer', {'INPUT': accents, 'DISTANCE': 5,
+                                             'OUTPUT': os.path.join(work_dir, 'accents_out.shp')})
+    assert 'text encoding' in reason
 split_run.split_gain = real_gain
 
 # Test 6: dynamic machine numbers and tool detection

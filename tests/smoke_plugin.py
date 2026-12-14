@@ -9,6 +9,7 @@ from qgis.core import QgsApplication
 app = QgsApplication([], True)
 app.initQgis()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.append(str(Path(QgsApplication.pkgDataPath()) / 'python' / 'plugins'))  # for 'processing'
 
 from parallelrun import compat
 from processing.core.Processing import Processing
@@ -29,21 +30,24 @@ if not compat.HAS_WORKERS:
     plugin.unload()
     print('smoke test passed, this QGIS is too old for workers')
     sys.exit(0)
-action = ProviderContextMenuActions.actions[-1]
-assert action.name == 'Run in parallel…'
-action.setData(None, None)
-assert not action.isEnabled()
-action.setData(QgsApplication.processingRegistry().algorithmById('native:buffer'), None)
-assert action.isEnabled()
-action.execute()
-assert action.dialog.parallelrun_cores.value() == action.dialog.parallelrun_cores.maximum()
-action.dialog.close()
+if plugin.actions:  # QGIS 4.4 has another menu system, see plugin.py
+    action = ProviderContextMenuActions.actions[-1]
+    assert action.name == 'Run in parallel…'
+    action.setData(None, None)
+    assert not action.isEnabled()
+    action.setData(QgsApplication.processingRegistry().algorithmById('native:buffer'), None)
+    assert action.isEnabled()
+    action.execute()
+    assert action.dialog.parallelrun_cores.value() == action.dialog.parallelrun_cores.maximum()
+    action.dialog.close()
+dialog = BatchAlgorithmDialog(QgsApplication.processingRegistry().algorithmById('native:buffer'))
+assert hasattr(dialog, 'parallelrun_cores'), 'the batch dialog has no Cores field'
 plugin.unload()
-assert action not in ProviderContextMenuActions.actions
+assert not plugin.actions
 assert BatchAlgorithmDialog.runAlgorithm is original_run
 
 # old QGIS (no asMap): the plugin loads, says so, and patches nothing
-from processing.gui.AlgorithmDialog import AlgorithmDialog
+AlgorithmDialog = compat.normal_dialog_class()
 compat.HAS_WORKERS = False
 old_iface = MagicMock()
 old_plugin = parallelrun.classFactory(old_iface)

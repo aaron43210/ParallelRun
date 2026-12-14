@@ -12,6 +12,7 @@ from qgis.core import QgsApplication
 app = QgsApplication([], True)
 app.initQgis()
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.append(str(Path(QgsApplication.pkgDataPath()) / 'python' / 'plugins'))  # for 'processing'
 
 import processing
 from processing.core.Processing import Processing
@@ -44,7 +45,15 @@ assert seconds < 1.0 + workers.STOP_GRACE_SECONDS + 2, 'cancel took too long'
 
 # no worker may still be running
 time.sleep(0.5)
-running = subprocess.run(['pgrep', '-f', 'qgis_process.*native:buffer'], capture_output=True, text=True).stdout.split()
+if os.name == 'nt':
+    answer = subprocess.run(['tasklist', '/NH', '/FI', 'IMAGENAME eq qgis_process*'], capture_output=True, text=True)
+    running = []
+    for line in answer.stdout.splitlines():
+        if 'qgis_process' in line:
+            running.append(line)
+else:
+    answer = subprocess.run(['pgrep', '-f', 'qgis_process.*native:buffer'], capture_output=True, text=True)
+    running = answer.stdout.split()
 print('workers still running:', running)
 assert running == []
 print('cancel test passed', flush=True)

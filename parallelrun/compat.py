@@ -2,7 +2,9 @@
 #
 # the real work needs QgsProcessingAlgorithm.asMap() and 'qgis_process run <alg> -' (QGIS 3.24+).
 # on older QGIS the plugin loads, says so once, and adds nothing.
-from qgis.core import Qgis, QgsProcessingAlgorithm, QgsProperty
+import inspect
+
+from qgis.core import Qgis, QgsApplication, QgsProcessingAlgorithm, QgsProperty
 
 MIN_WORKING_VERSION = '3.24'
 
@@ -64,6 +66,43 @@ def checks_geometry(context):
     if no_check is None:  # the enum moved to Qgis in newer versions
         no_check = Qgis.InvalidGeometryCheck.NoCheck
     return context.invalidGeometryCheck() != no_check
+
+
+def normal_dialog_class():
+    """The class of the normal tool dialog. QGIS 4.2 renamed it to AlgorithmWidget."""
+    try:
+        from processing.gui.AlgorithmDialog import AlgorithmDialog
+        return AlgorithmDialog
+    except ImportError:
+        pass
+    try:
+        from processing.gui.algorithm_widget import AlgorithmWidget
+        return AlgorithmWidget
+    except ImportError:
+        return None  # an even newer QGIS changed it again: leave the dialog alone
+
+
+def is_in_place(dialog):
+    """True when the dialog edits the layer itself (an attribute before 4.4, a method since)."""
+    if hasattr(dialog, 'inPlace'):
+        return dialog.inPlace()
+    return getattr(dialog, 'in_place', False)
+
+
+def row_parameters(panel, row, context, project):
+    """(values, ok) of one batch row. QGIS before 3.34 does not ask for the context."""
+    if 'context' in inspect.signature(panel.parametersForRow).parameters:
+        return panel.parametersForRow(row=row, context=context, destinationProject=project, warnOnInvalid=True)
+    return panel.parametersForRow(row, destinationProject=project, warnOnInvalid=True)
+
+
+def handle_results(alg, context, feedback, results):
+    """Open the result layers in the project with QGIS's own code (moved to the registry in 4.4)."""
+    registry = QgsApplication.processingRegistry()
+    if hasattr(registry, 'handleAlgorithmResults'):
+        return registry.handleAlgorithmResults(alg, context, results, feedback)
+    from processing.gui.Postprocessing import handleAlgorithmResults
+    return handleAlgorithmResults(alg, context, feedback, results)
 
 
 def has_methods(cls, names):

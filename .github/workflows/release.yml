@@ -16,7 +16,7 @@ jobs:
     needs: checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: The tag must match the version in metadata.txt
         run: |
           version=$(sed -n 's/^version=//p' parallelrun/metadata.txt)
