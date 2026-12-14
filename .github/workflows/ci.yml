@@ -1,0 +1,82 @@
+# checks every push: code style, security scan, tests on real QGIS versions, and the zip
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    # the same tools plugins.qgis.org runs on an uploaded plugin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install bandit detect-secrets flake8
+      - name: Code style
+        run: flake8 --max-line-length 120 --extend-ignore E402 parallelrun tests benchmarks
+      - name: Security scan (medium and high)
+        run: bandit -r parallelrun -ll
+      - name: Look for secrets
+        run: git ls-files -z parallelrun | xargs -0 detect-secrets-hook
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.22 is too old for workers: there the plugin must load and add nothing
+        qgis: [release-3_22, release-3_24, release-3_28, release-3_34, '3.40', '3.44', '4.4']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the tests in QGIS ${{ matrix.qgis }}
+        run: |
+          docker run --rm -v "$PWD:/plugin" -w /plugin qgis/qgis:${{ matrix.qgis }} sh -c '
+            set -e
+            tests="smoke_plugin test_parallel_batch test_single_dialog test_cancel"
+            if [ ${{ matrix.qgis }} = release-3_22 ]; then tests=smoke_plugin; fi
+            for test in $tests; do
+              echo "=== $test"
+              tests/run_in_qgis.sh -u tests/$test.py
+            done'
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QGIS
+        run: choco install qgis-ltr -y --no-progress
+      - name: Run the tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: '1'
+        run: |
+          $python = (Get-ChildItem 'C:\Program Files\QGIS*\bin\python-qgis-ltr.bat' | Select-Object -First 1).FullName
+          $env:QGIS_CUSTOM_CONFIG_PATH = "$env:RUNNER_TEMP\qgis_profile"
+          $env:PYTHONPATH = (Split-Path (Split-Path $python)) + '\apps\qgis-ltr\python\plugins'
+          foreach ($test in 'smoke_plugin', 'test_parallel_batch', 'test_single_dialog', 'test_cancel') {
+            Write-Output "=== $test"
+            & $python -u "tests\$test.py"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
+  zip:
+    needs: [scan, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./build_zip.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: parallel_anything
+          path: parallel_anything.zip

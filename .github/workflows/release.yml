@@ -1,0 +1,28 @@
+# push a tag like v0.0.1: run every check again, then put the zip on the GitHub releases page
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must match the version in metadata.txt
+        run: |
+          version=$(sed -n 's/^version=//p' parallelrun/metadata.txt)
+          test "v$version" = "$GITHUB_REF_NAME"
+      - run: ./build_zip.sh
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" parallel_anything.zip --title "Parallel Anything $GITHUB_REF_NAME" --generate-notes
