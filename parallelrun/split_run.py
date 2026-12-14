@@ -246,24 +246,53 @@ def input_layer(alg, parameters, context):
     return layer, ''
 
 
-def fid_info(layer):
-    """How to filter this layer by feature id, and its lowest and highest id.
-    Returns (expression, low, high), or None when GDAL cannot open the file or it has no features."""
+def _open_ogr(layer):
+    # (dataset, layer) of a file layer in GDAL, or (None, None). keep the dataset as long as the
+    # layer is used: GDAL closes the file when the dataset is gone
     path, layer_name, layer_id = compat.source_parts(layer)
     try:
         dataset = gdal.OpenEx(path, gdal.OF_VECTOR)
     except RuntimeError:  # when GDAL exceptions are switched on
         dataset = None
     if dataset is None:
-        return None
+        return None, None
     if layer_name:
-        ogr_layer = dataset.GetLayerByName(layer_name)
-    else:
-        ogr_layer = dataset.GetLayer(int(layer_id or 0))
+        return dataset, dataset.GetLayerByName(layer_name)
+    return dataset, dataset.GetLayer(int(layer_id or 0))
+
+
+def fid_filter_is_safe(layer):
+    """True when GDAL's filter word FID means the real feature id of this layer.
+    a layer saved from a GeoPackage often has a normal attribute that is also called fid. old GDAL
+    (3.0) then filters by the attribute, and the features outside its range would be lost.
+    Time O(F), only for layers with such an attribute."""
+    dataset, ogr_layer = _open_ogr(layer)
+    if ogr_layer is None:
+        return False
+    column = ogr_layer.GetLayerDefn().GetFieldIndex('fid')  # upper and lower case are the same here
+    if column < 0:
+        return True
+    # find one feature where the attribute and the real id are different, and filter for it
+    feature = ogr_layer.GetNextFeature()
+    while feature is not None and feature.GetFieldAsString(column) == str(feature.GetFID()):
+        feature = ogr_layer.GetNextFeature()
+    if feature is None:
+        return True  # they are the same everywhere, so it does not matter which one GDAL takes
+    real_id = feature.GetFID()
+    ogr_layer.SetAttributeFilter('FID = ' + str(real_id))
+    ogr_layer.ResetReading()
+    found = ogr_layer.GetNextFeature()
+    return found is not None and found.GetFID() == real_id
+
+
+def fid_info(layer):
+    """How to filter this layer by feature id, and its lowest and highest id.
+    Returns (expression, low, high), or None when GDAL cannot open the file or it has no features."""
+    dataset, ogr_layer = _open_ogr(layer)
     if ogr_layer is None:
         return None
     column = ogr_layer.GetFIDColumn()
-    dataset = None  # closes the file
+    del ogr_layer, dataset  # closes the file
 
     provider = layer.dataProvider()
     index = layer.fields().indexFromName(column) if column else -1
@@ -450,6 +479,8 @@ def make_plan(alg, parameters, context, cores):
     if ids is None:
         return None, 'GDAL cannot open the input file'
     fid_expression, low, high = ids
+    if fid_expression == 'FID' and not fid_filter_is_safe(layer):
+        return None, 'this GDAL mixes up the attribute "fid" with the feature id'
     if high - low + 1 < cores:
         return None, 'the layer has fewer features than cores'
 

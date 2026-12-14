@@ -9,8 +9,8 @@ from . import compat, config
 STOP_WAIT_MS = 10000
 
 # methods our dialog code calls on QGIS's own dialogs; if one is missing we leave that dialog alone
-NORMAL_DIALOG_METHODS = ('runAlgorithm', 'createFeedback', 'applyContextOverrides', 'mainWidget',
-                         'cancelButton', 'blockControlsWhileRunning', 'clearProgress', 'setInfo',
+NORMAL_DIALOG_METHODS = ('runAlgorithm', 'createFeedback', 'mainWidget', 'cancelButton',
+                         'blockControlsWhileRunning', 'clearProgress', 'setInfo',
                          'showLog', 'finish')
 BATCH_DIALOG_METHODS = ('runAlgorithm', 'mainWidget', 'processingContext', 'messageBar')
 

@@ -199,7 +199,7 @@ def _patched_run(self):
     # Step 3: make a split plan
     self.feedback = feedback = self.createFeedback()
     self.context = context = dataobjects.createContext(feedback)
-    self.applyContextOverrides(context)
+    compat.call_if_present(self, 'applyContextOverrides', context)  # 3.24 has no such settings
     parameters = _read_parameters(self)
     if parameters is None:
         return

@@ -100,8 +100,10 @@ start = time.monotonic()
 dialog.runAlgorithm()
 assert parallel_batch._tasks, 'no task was started'
 last = time.monotonic()
+jobs_end = last
 worst_freeze = 0.0
-while parallel_batch._tasks:
+# wait for the jobs, then until every result layer is open (at most 60 seconds more)
+while parallel_batch._tasks or (len(QgsProject.instance().mapLayers()) < ROWS and last - jobs_end < 60):
     faulthandler.dump_traceback_later(MAX_FREEZE_SECONDS)  # prints where the window stands still
     app.processEvents()
     faulthandler.cancel_dump_traceback_later()
@@ -109,8 +111,10 @@ while parallel_batch._tasks:
     if now - last > worst_freeze:
         worst_freeze = now - last
     last = now
+    if parallel_batch._tasks:
+        jobs_end = now
     time.sleep(0.01)
-parallel_seconds = time.monotonic() - start
+parallel_seconds = jobs_end - start
 
 for i in range(ROWS):
     assert feature_rows(path_of('parallel', i)) == feature_rows(path_of('normal', i)), 'row ' + str(i + 1) + ' differs'

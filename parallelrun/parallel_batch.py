@@ -26,10 +26,15 @@ from qgis.core import (
     QgsTask,
 )
 from qgis.PyQt import sip
+from qgis.PyQt.QtCore import QTimer
 from qgis.PyQt.QtWidgets import QHBoxLayout, QLabel, QSpinBox
 from qgis.utils import iface
 
 from . import calibration, compat, config, memory, rules, single_dialog, split_run, workers
+
+# pause between opening two result rows (milliseconds). not 0: Qt runs a chain of 0 ms calls in
+# one go, so the window would still freeze
+LOAD_PAUSE_MS = 10
 
 # the original methods, kept so uninstall() can put them back
 _original = {}
@@ -103,13 +108,25 @@ def _run_normally(self, reason):
 
 
 def _load_layers(alg, loads, results):
-    # open the result files of every finished row, with QGIS's own styles and group settings
+    # open the result files of every finished row, with QGIS's own styles and group settings.
+    # QGIS can open layers only in its window thread, so open one row, let the window answer the
+    # user, then open the next. all at once would freeze QGIS for as long as all rows together
     feedback = QgsProcessingFeedback()
+    waiting = []
     for row in range(len(results)):
         if results[row] is not None and results[row][0] and loads[row]:
-            context = dataobjects.createContext(feedback)
-            single_dialog.add_layers_to_load(context, loads[row], results[row][1])
-            compat.handle_results(alg, context, feedback, results[row][1])
+            waiting.append(row)
+
+    def load_next():
+        if not waiting:
+            return
+        row = waiting.pop(0)
+        context = dataobjects.createContext(feedback)
+        single_dialog.add_layers_to_load(context, loads[row], results[row][1])
+        compat.handle_results(alg, context, feedback, results[row][1])
+        QTimer.singleShot(LOAD_PAUSE_MS, load_next)
+
+    load_next()
 
 
 def _patched_run(self):

@@ -40,6 +40,7 @@ sys.path.append(str(Path(QgsApplication.pkgDataPath()) / 'python' / 'plugins')) 
 import processing
 from processing.core.Processing import Processing
 from processing.core.ProcessingConfig import ProcessingConfig
+from processing.tools import dataobjects
 import parallelrun
 from parallelrun import calibration, compat, rules, single_dialog, split_run, workers
 
@@ -162,7 +163,7 @@ QgsProject.instance().addMapLayers([big_layer, overlay_in_project])
 ids_out = os.path.join(work_dir, 'split_ids.gpkg')
 plan, reason = split_run.make_plan(registry.algorithmById('native:intersection'),
                                    {'INPUT': big_layer.id(), 'OVERLAY': overlay_in_project.id(), 'OUTPUT': ids_out},
-                                   dialog.processingContext(), os.cpu_count())
+                                   dataobjects.createContext(), os.cpu_count())
 print('plan with layers of the project:', reason)
 assert 'times' in reason, 'the sample must find the layers: ' + reason
 if plan is not None:  # a computer with few cores may gain too little
@@ -177,7 +178,7 @@ dialog = open_dialog('native:buffer')
 dialog.setParameters({'INPUT': small, 'DISTANCE': 10, 'OUTPUT': small_out})
 dialog.parallelrun_cores.setValue(8)
 plan, reason = split_run.make_plan(dialog.algorithm(), {'INPUT': small, 'DISTANCE': 10, 'OUTPUT': small_out},
-                                   dialog.processingContext(), 8)
+                                   dataobjects.createContext(), 8)
 print('small layer plan:', plan, '| reason:', reason)
 assert plan is None
 
@@ -194,24 +195,32 @@ buffer_alg = registry.algorithmById('native:buffer')
 formats = ['.geojson']  # GeoJSON must use GDAL's FID, not its 'id' field
 if workers.system_text_is_utf8():
     formats.append('.shp')  # elsewhere (Windows) a Shapefile output runs the normal way
+# the layer without its "fid" attribute must always split. with it, an old GDAL can mix it up with
+# the real feature id, and then the plugin must not split (it lost one feature once)
+no_fid = os.path.join(work_dir, 'no_fid.geojson')
+processing.run('native:deletecolumn', {'INPUT': small, 'COLUMN': ['fid'], 'OUTPUT': no_fid})
 for extension in formats:
-    source = os.path.join(work_dir, 'format_in' + extension)
-    processing.run('native:savefeatures', {'INPUT': small, 'OUTPUT': source})
-    normal_path = os.path.join(work_dir, 'format_normal' + extension)
-    split_path = os.path.join(work_dir, 'format_split' + extension)
-    buffer_parameters = {'INPUT': source, 'DISTANCE': 25, 'OUTPUT': normal_path}
-    processing.run('native:buffer', buffer_parameters)
-    context = dialog.processingContext()
-    plan, reason = split_run.make_plan(buffer_alg, {'INPUT': source, 'DISTANCE': 25, 'OUTPUT': split_path}, context, 4)
-    assert plan is not None, reason
-    split_run.run_plan('native:buffer', plan)
-    print(extension, 'fid filter:', plan.jobs[0]['inputs']['INPUT'].split('|')[-1])
-    assert feature_rows(split_path) == feature_rows(normal_path), extension + ' split differs'
-    print(extension, 'split output equals normal output:', len(feature_rows(split_path)), 'features')
+    for start_layer in (no_fid, small):
+        name = 'format_' + os.path.basename(start_layer).split('.')[0]
+        source = os.path.join(work_dir, name + '_in' + extension)
+        processing.run('native:savefeatures', {'INPUT': start_layer, 'OUTPUT': source})
+        normal_path = os.path.join(work_dir, name + '_normal' + extension)
+        split_path = os.path.join(work_dir, name + '_split' + extension)
+        processing.run('native:buffer', {'INPUT': source, 'DISTANCE': 25, 'OUTPUT': normal_path})
+        plan, reason = split_run.make_plan(buffer_alg, {'INPUT': source, 'DISTANCE': 25, 'OUTPUT': split_path},
+                                           dataobjects.createContext(), 4)
+        if plan is None:
+            print(extension, name, 'not split:', reason)
+            assert start_layer == small and 'attribute "fid"' in reason, reason
+            continue
+        split_run.run_plan('native:buffer', plan)
+        print(extension, name, 'fid filter:', plan.jobs[0]['inputs']['INPUT'].split('|')[-1])
+        assert feature_rows(split_path) == feature_rows(normal_path), extension + ' split differs'
+        print(extension, name, 'split equals normal:', len(feature_rows(split_path)), 'features')
 
 # Test 5b: review bugs. still forcing the split, so only the checks decide
 intersection_alg = registry.algorithmById('native:intersection')
-context = dialog.processingContext()
+context = dataobjects.createContext()
 overlay_layer = QgsVectorLayer(overlay, 'overlay', 'ogr')
 QgsProject.instance().addMapLayer(overlay_layer)
 overlay_layer.selectByIds([1, 2])
@@ -324,7 +333,7 @@ assert len(feature_rows(rescue_out)) == 500
 
 # text with accents survives a Shapefile split, also when the output already exists
 accents = os.path.join(work_dir, 'accents.shp')
-processing.run('native:fieldcalculator', {'INPUT': small, 'FIELD_NAME': 'town', 'FIELD_TYPE': 2,
+processing.run('native:fieldcalculator', {'INPUT': no_fid, 'FIELD_NAME': 'town', 'FIELD_TYPE': 2,
                'FIELD_LENGTH': 20, 'FORMULA': "'Málaga'", 'OUTPUT': accents})
 if workers.system_text_is_utf8():
     for attempt in range(2):
